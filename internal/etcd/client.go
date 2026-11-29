@@ -164,11 +164,13 @@ func (c *Client) closedCh() <-chan struct{} { return c.closed }
 // call runs a single-request call under the request deadline, retrying a
 // timed-out call so an unreachable cluster surfaces failure after roughly
 // fifteen seconds rather than five. After such a failure the client's
-// breaker trips: calls inside the cooldown fail fast with the remembered
-// error, and once it expires a single one-attempt probe is let through
-// while concurrent calls keep failing fast. A connection that becomes
-// ready after the trip, or any call that reaches the cluster, closes the
-// breaker again.
+// breaker trips: calls inside the cooldown are skipped and fail fast with
+// the remembered error marked as ErrCircuitOpen, and once it expires a
+// single one-attempt probe is let through while concurrent calls keep
+// failing fast. A connection that becomes ready after the trip, or any
+// call that reaches the cluster, closes the breaker again. A connection
+// that drops and recovers between calls is not observed; the cooldown
+// bounds how long such a recovery goes unnoticed.
 func (c *Client) call(ctx context.Context, fn func(context.Context) error) error {
 	attempts, probe, fast := c.breaker.admit(c.connReady)
 	if fast != nil {

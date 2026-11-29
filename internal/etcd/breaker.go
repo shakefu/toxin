@@ -16,6 +16,26 @@ import (
 // no longer than one request deadline.
 const failCooldown = 5 * time.Second
 
+// ErrCircuitOpen marks a call the client skipped, without contacting the
+// cluster, because a recent transport or deadline failure tripped its
+// breaker. A skipped call's error matches it under errors.Is and still
+// unwraps to the remembered *Error.
+var ErrCircuitOpen = errors.New("etcd: call skipped while the circuit is open")
+
+// fastFail is the error of a skipped call: the remembered failure, marked
+// as skipped.
+type fastFail struct{ err *Error }
+
+func (f *fastFail) Error() string { return f.err.Error() }
+
+func (f *fastFail) Unwrap() error { return f.err }
+
+func (f *fastFail) Is(target error) bool { return target == ErrCircuitOpen }
+
+// Skipped reports whether err is from a call the breaker skipped rather
+// than one that reached, or tried to reach, the cluster.
+func Skipped(err error) bool { return errors.Is(err, ErrCircuitOpen) }
+
 // breaker remembers a transport or deadline failure so the calls that
 // follow fail fast instead of each waiting out the full retry budget. A
 // deadline expiry or an Unavailable failure from any source trips it:
@@ -72,7 +92,7 @@ func (b *breaker) readyFunc(connReady func() bool) func() bool {
 // in flight, fails fast with the remembered error. Otherwise the caller
 // becomes the single probe with one attempt, and must call endProbe when
 // it finishes.
-func (b *breaker) admit(connReady func() bool) (attempts int, probe bool, fast *Error) {
+func (b *breaker) admit(connReady func() bool) (attempts int, probe bool, fast error) {
 	b.mu.Lock()
 	tripped, gen := b.lastErr != nil, b.gen
 	b.mu.Unlock()
@@ -104,7 +124,7 @@ func (b *breaker) admit(connReady func() bool) (attempts int, probe bool, fast *
 		}
 	}
 	if b.probing || b.clock().Sub(b.openedAt) < failCooldown {
-		return 0, false, b.lastErr
+		return 0, false, &fastFail{err: b.lastErr}
 	}
 	b.probing = true
 	return 1, true, nil

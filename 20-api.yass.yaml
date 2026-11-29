@@ -123,8 +123,12 @@ ERROR:
   - WHEN: 'etcd is configured and the etcd response carries no entry'
     MUST: 'treat the key as unset and log a warning'
   - WHEN: 'etcd is not configured and a parent file cache cannot be read'
-    MUST: 'return the file-cache error without logging'
+    MUST: 'return the file-cache error without logging, with the call-site default as the value, while the strict variant returns no value with the error'
     USES: Inheritance
+  - WHEN: 'etcd is configured and the inherit-key read is skipped because the etcd client is failing fast'
+    MUST: 'leave inheritance enabled and the parent unresolved, so the next lookup that needs it reads the inherit key again'
+    USES: Inheritance
+    SEE: 10-etcd3@etcd.Client::INVARIANT
 INVARIANT:
   - MUST: 'treat an absent key as a value outcome answered by the default, never as an error outside the strict variant'
   - MUST-NOT: 'return nil in place of a given default when the non-strict read fails'

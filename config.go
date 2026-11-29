@@ -398,6 +398,10 @@ func (c *Config) parentConfig() *Config {
 		allowInherited: false,
 	})
 	switch {
+	case etcd.Skipped(err):
+		// The breaker skipped the read without reaching the cluster; leave
+		// the parent unresolved so the next lookup that needs it retries.
+		c.log.Warnf("Inheritance value skipped while etcd is failing: %v", err)
 	case err != nil:
 		c.log.Warnf("Error getting inheritance value: %v", err)
 		c.inherit = false

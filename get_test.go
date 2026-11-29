@@ -2,12 +2,16 @@ package toxin
 
 import (
 	"errors"
+	"io"
+	"net"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/shakefu/toxin/internal/etcd"
+	"github.com/shakefu/toxin/internal/testutil"
 )
 
 // 20-api@Config.Get::RETURN / 10-etcd3@ValueEncoding: etcd holds the key,
@@ -532,5 +536,156 @@ func TestPackageGetReturnsDefaultWhenDefaultFails(t *testing.T) {
 	got, err = GetStrict("app.key")
 	if err == nil || got != nil {
 		t.Errorf("package GetStrict = %v, %v; want nil with the error", got, err)
+	}
+}
+
+// stallProxy forwards TCP between a client and the shared etcd server and
+// can stall every byte in both directions while keeping the connections
+// open, so calls through it time out on their deadline as against a hung
+// cluster while the gRPC connection still reports ready.
+type stallProxy struct {
+	ln     net.Listener
+	mu     sync.Mutex
+	cond   *sync.Cond
+	paused bool
+	conns  []net.Conn
+}
+
+func newStallProxy(t *testing.T, upstream string) *stallProxy {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("proxy listen: %v", err)
+	}
+	p := &stallProxy{ln: ln}
+	p.cond = sync.NewCond(&p.mu)
+	target := strings.TrimPrefix(strings.TrimPrefix(upstream, "http://"), "https://")
+	go func() {
+		for {
+			down, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			up, err := net.Dial("tcp", target)
+			if err != nil {
+				_ = down.Close()
+				continue
+			}
+			p.mu.Lock()
+			p.conns = append(p.conns, down, up)
+			p.mu.Unlock()
+			go p.pipe(up, down)
+			go p.pipe(down, up)
+		}
+	}()
+	t.Cleanup(func() {
+		_ = ln.Close()
+		p.mu.Lock()
+		p.paused = false
+		p.cond.Broadcast()
+		for _, c := range p.conns {
+			_ = c.Close()
+		}
+		p.mu.Unlock()
+	})
+	return p
+}
+
+func (p *stallProxy) addr() string { return p.ln.Addr().String() }
+
+func (p *stallProxy) setPaused(paused bool) {
+	p.mu.Lock()
+	p.paused = paused
+	p.cond.Broadcast()
+	p.mu.Unlock()
+}
+
+func (p *stallProxy) pipe(dst, src net.Conn) {
+	buf := make([]byte, 32*1024)
+	for {
+		n, err := src.Read(buf)
+		if n > 0 {
+			p.mu.Lock()
+			for p.paused {
+				p.cond.Wait()
+			}
+			p.mu.Unlock()
+			if _, werr := dst.Write(buf[:n]); werr != nil {
+				return
+			}
+		}
+		if err != nil {
+			if err != io.EOF {
+				_ = dst.Close()
+			}
+			return
+		}
+	}
+}
+
+// parentState reads the lazily resolved inheritance state under its lock.
+func (c *Config) parentState() (inherit bool, parent *Config) {
+	c.resolveMu.Lock()
+	defer c.resolveMu.Unlock()
+	return c.inherit, c.parent
+}
+
+// 20-api@Config.Get / 10-etcd3@etcd.Client::INVARIANT: an inherit-key
+// read the breaker skips during its cooldown does not disable
+// inheritance; once the cluster answers again the same Config resolves
+// its parent and returns inherited values.
+func TestSkippedInheritReadDoesNotDisableInheritance(t *testing.T) {
+	setupInherit(t, "get-skip-inh/")
+	proxy := newStallProxy(t, testutil.Etcd(t))
+	clearToxinEnv(t)
+	c, err := New(WithHosts(proxy.addr()), WithPrefix("get-skip-inh/"))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	buf := captureLog(c)
+
+	// Warm the connection so it is ready when the cluster hangs.
+	if _, err := c.Get("app.warm", nil, Cached(false), AllowInherited(false)); err != nil {
+		t.Fatalf("warm-up Get: %v", err)
+	}
+
+	// The cluster hangs: the first read waits out its retries and trips
+	// the breaker without touching inheritance.
+	proxy.setPaused(true)
+	if _, err := c.Get("app.trip", "d", AllowInherited(false)); err == nil || etcd.Skipped(err) {
+		t.Fatalf("stalled Get = %v, want a real deadline failure", err)
+	}
+
+	// Inside the cooldown Dump's first contact is the inherit-key read,
+	// which the breaker skips; inheritance must stay enabled and unresolved.
+	_, _ = c.Dump()
+	if inherit, parent := c.parentState(); !inherit || parent != nil {
+		t.Fatalf("after a skipped inherit read inherit=%v parent=%v, want enabled and unresolved", inherit, parent)
+	}
+	if !strings.Contains(buf.String(), "Inheritance value skipped") {
+		t.Errorf("log %q does not report the skipped inherit-key read", buf.String())
+	}
+	got, err := c.Get("shared.key", "default")
+	if !etcd.Skipped(err) || got != "default" {
+		t.Errorf("Get inside the cooldown = %v, %v; want the default with a skipped call", got, err)
+	}
+	if inherit, _ := c.parentState(); !inherit {
+		t.Fatal("inheritance disabled by a skipped Get")
+	}
+
+	// The cluster recovers; after the cooldown the probe reaches it and the
+	// same Config resolves its parent.
+	proxy.setPaused(false)
+	waitFor(t, 15*time.Second, "inherited value after recovery", func() bool {
+		v, err := c.Get("shared.key", "default", Cached(false))
+		return err == nil && v == "from-base"
+	})
+	if inherit, parent := c.parentState(); !inherit || parent == nil {
+		t.Errorf("after recovery inherit=%v parent=%v, want the parent resolved", inherit, parent)
+	}
+	dump, err := c.Dump()
+	if err != nil || dump["shared.key"] != "from-base" {
+		t.Errorf("Dump after recovery = %v, %v; want the inherited value", dump, err)
 	}
 }

@@ -339,7 +339,8 @@ func TestNoEtcdInheritanceLoadsParentFileCache(t *testing.T) {
 }
 
 // 20-api@Config.Get::ERROR: an unreadable parent file is returned without a
-// log message rather than being silently treated as an empty namespace.
+// log message rather than being silently treated as an empty namespace,
+// with the call-site default as the value; GetStrict returns no value.
 func TestNoEtcdInheritanceSurfacesParentFileCacheError(t *testing.T) {
 	clearToxinEnv(t)
 	dir := t.TempDir()
@@ -353,8 +354,16 @@ func TestNoEtcdInheritanceSurfacesParentFileCacheError(t *testing.T) {
 	}
 	var logs bytes.Buffer
 	child.log = log.New(&logs, log.Silly)
-	if _, err := child.Get("app.key", "fallback"); err == nil {
+	got, err := child.Get("app.key", "fallback")
+	if err == nil {
 		t.Fatal("Get with corrupt parent file succeeded, want the file-cache error")
+	}
+	if got != "fallback" {
+		t.Errorf("Get with corrupt parent file = %v, want the call-site default %q with the error", got, "fallback")
+	}
+	strict, err := child.GetStrict("app.key")
+	if err == nil || strict != nil {
+		t.Errorf("GetStrict with corrupt parent file = %v, %v; want no value with the file-cache error", strict, err)
 	}
 	if logs.Len() != 0 {
 		t.Errorf("parent file-cache failure logged %q, want silence", logs.String())
