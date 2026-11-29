@@ -61,8 +61,13 @@ explicit writes (`Set`, `Load` with a supplied map) made after the last
 load. The caller's default answers only when no source has the key.
 
 Files are read at construction, so a missing or malformed file fails
-`New` with `Could not read toxin config: <cause>`. Every `Load` without a
-supplied map, and every `Reload`, reads them again. A file that has gone
+`New` with `Could not read toxin config: <cause>`. So does a file that
+spells one key twice, such as a repeated member name or `"a.b"` beside
+`{"a": {"b": ...}}`. A config file that is the file cache for the prefix
+is rejected. The file cache never stores a value a config file supplies,
+or supplied before an edit dropped it, so secrets in config files stay
+out of it. Every `Load` without a supplied map, and every `Reload`, reads
+them again. A file that has gone
 bad fails the reload with the same error, keeps the live settings, and
 runs no reload hooks. Watch events from etcd never displace a
 config-file value. `Clear` does: it empties config-file values along with

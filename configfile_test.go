@@ -489,3 +489,215 @@ func TestConfigFileReloadCacheFileFailurePreservesSettings(t *testing.T) {
 		t.Errorf("hooks ran %d times after a failed reload, want 0", hooks)
 	}
 }
+
+// 20-api@toxin.New::ERROR and root@Sources: two entries in one file that
+// name the same canonical key fail the read deterministically instead of
+// resolving by map iteration order.
+func TestConfigFileDuplicateKeysInOneFileFail(t *testing.T) {
+	clearConfigEnv(t)
+	dir := t.TempDir()
+	for name, tc := range map[string]struct {
+		body string
+		key  string
+		opts []Option
+	}{
+		"dotted vs nested":    {`{"app.key": "dotted", "app": {"key": "nested"}}`, "app.key", nil},
+		"case-fold collision": {`{"App": {"Key": 1}, "app": {"key": 2}}`, "app.key", nil},
+		"case-fold top level": {`{"A": 1, "a": 2}`, "a", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := writeConfigFile(t, dir, strings.ReplaceAll(name, " ", "-")+".json", tc.body)
+			// Repeated so a map-order dependence would surface.
+			for range 20 {
+				c, err := New(append(tc.opts, WithConfigFile(path))...)
+				if c != nil {
+					t.Fatal("New returned a Config alongside the error")
+				}
+				assertConfigError(t, err, path)
+				want := `duplicate key "` + tc.key + `"`
+				if err == nil || !strings.HasSuffix(err.Error(), want) {
+					t.Fatalf("error = %v, want it to end with %s", err, want)
+				}
+			}
+		})
+	}
+
+	// Case-sensitive keys that differ only by case are distinct.
+	path := writeConfigFile(t, dir, "cs.json", `{"A": 1, "a": 2}`)
+	c, err := New(WithCaseSensitive(true), WithConfigFile(path))
+	if err != nil {
+		t.Fatalf("case-sensitive New: %v", err)
+	}
+	if got := len(c.cacheSnapshot()); got != 2 {
+		t.Errorf("case-sensitive cache holds %d keys, want 2", got)
+	}
+}
+
+// root@Sources: the first file with a duplicate key fails the read before
+// any later file is read, while distinct files still override per key.
+func TestConfigFileDuplicateKeyStopsBeforeLaterFiles(t *testing.T) {
+	clearConfigEnv(t)
+	dir := t.TempDir()
+	bad := writeConfigFile(t, dir, "bad.json", `{"x.y": 1, "x": {"y": 2}}`)
+	missing := filepath.Join(dir, "missing.json")
+	_, err := New(WithConfigFiles(bad, missing))
+	assertConfigError(t, err, bad)
+	if err != nil && strings.Contains(err.Error(), missing) {
+		t.Errorf("error = %v, want the later file left unread", err)
+	}
+
+	first := writeConfigFile(t, dir, "first.json", `{"x.y": 1, "only": "first"}`)
+	second := writeConfigFile(t, dir, "second.json", `{"x": {"y": 2}}`)
+	c, err := New(WithConfigFiles(first, second))
+	if err != nil {
+		t.Fatalf("New over distinct files: %v", err)
+	}
+	if got := getCached(t, c, "x.y"); !jsonEqual(t, got, 2) {
+		t.Errorf("x.y = %v, want the later file's 2", got)
+	}
+	if got := getCached(t, c, "only"); got != "first" {
+		t.Errorf("only = %v, want first", got)
+	}
+}
+
+// 20-api@toxin.New::ERROR and root@Sources: a config file that is the file
+// cache for the prefix — by path, relative path or a symlinked directory —
+// is rejected and never rewritten; a differently named sibling is fine.
+func TestConfigFileRejectsFileCacheAlias(t *testing.T) {
+	clearConfigEnv(t)
+	cacheDir := t.TempDir()
+	const prefix = "cf-alias/"
+	body := `{"secret": "s3cr3t"}`
+	cachePath := writeConfigFile(t, cacheDir, "cf-alias.json", body)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(cacheDir, link); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	aliasDir := t.TempDir()
+	hardlink := filepath.Join(aliasDir, "hard.json")
+	if err := os.Link(cachePath, hardlink); err != nil {
+		t.Fatalf("hardlink: %v", err)
+	}
+	fileLink := filepath.Join(aliasDir, "soft.json")
+	if err := os.Symlink(cachePath, fileLink); err != nil {
+		t.Fatalf("file symlink: %v", err)
+	}
+
+	for name, path := range map[string]string{
+		"same path":         cachePath,
+		"unclean path":      filepath.Join(cacheDir, "sub", "..", "cf-alias.json"),
+		"symlinked dir":     filepath.Join(link, "cf-alias.json"),
+		"relative from dir": "cf-alias.json",
+		"hardlink":          hardlink,
+		"file symlink":      fileLink,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if name == "relative from dir" {
+				t.Chdir(cacheDir)
+			}
+			c, err := New(WithPrefix(prefix), WithFileCache(cacheDir), WithConfigFile(path))
+			if c != nil {
+				t.Error("New returned a Config alongside the error")
+			}
+			want := "config file " + path + " is the file cache for this prefix"
+			if err == nil || err.Error() != want {
+				t.Errorf("error = %v, want %q", err, want)
+			}
+		})
+	}
+	if got, _ := os.ReadFile(cachePath); string(got) != body {
+		t.Errorf("source rewritten: %s", got)
+	}
+
+	sibling := writeConfigFile(t, cacheDir, "other.json", body)
+	c, err := New(WithPrefix(prefix), WithFileCache(t.TempDir()), WithConfigFile(sibling))
+	if err != nil {
+		t.Fatalf("New with a sibling file: %v", err)
+	}
+	if got := getCached(t, c, "secret"); got != "s3cr3t" {
+		t.Errorf("secret = %v, want the sibling's value", got)
+	}
+	c, err = New(WithPrefix(prefix), WithFileCache(cacheDir), WithConfigFile(sibling))
+	if err != nil {
+		t.Fatalf("New with a sibling in the cache dir: %v", err)
+	}
+	if _, err := c.Load(); err != nil {
+		t.Fatalf("Load with a sibling in the cache dir: %v", err)
+	}
+}
+
+// root@Sources and 20-api@Config.Load: a symlink retargeted after
+// construction so a config file becomes the cache file fails the load
+// before the cache file is saved, leaving the source byte-identical.
+func TestConfigFileLoadRejectsRetargetedCacheAlias(t *testing.T) {
+	clearConfigEnv(t)
+	srcDir, cacheDir := t.TempDir(), t.TempDir()
+	const prefix = "cf-retarget/"
+	writeConfigFile(t, srcDir, "cf-retarget.json", `{"a": 1}`)
+	body := `{"secret": "s3cr3t"}`
+	cachePath := writeConfigFile(t, cacheDir, "cf-retarget.json", body)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(srcDir, link); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	c, err := New(WithPrefix(prefix), WithFileCache(cacheDir), WithConfigFile(filepath.Join(link, "cf-retarget.json")))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatalf("removing link: %v", err)
+	}
+	if err := os.Symlink(cacheDir, link); err != nil {
+		t.Fatalf("retargeting link: %v", err)
+	}
+
+	_, err = c.Load(WithConfig(map[string]any{"b": 2}))
+	if err == nil || !strings.HasSuffix(err.Error(), "is the file cache for this prefix") {
+		t.Errorf("Load error = %v, want the file-cache collision", err)
+	}
+	if got, _ := os.ReadFile(cachePath); string(got) != body {
+		t.Errorf("source rewritten by Load(WithConfig): %s", got)
+	}
+}
+
+// 20-api@toxin.New::ERROR: a member name repeated within one JSON object,
+// which encoding/json would resolve silently to the last value, fails.
+func TestConfigFileRepeatedMemberNameFails(t *testing.T) {
+	clearConfigEnv(t)
+	dir := t.TempDir()
+	for name, tc := range map[string]struct{ body, key string }{
+		"top level": {`{"token": "first", "token": "second"}`, "token"},
+		"nested":    {`{"db": {"password": "a", "password": "b"}}`, "db.password"},
+		"in array":  {`{"list": [{"k": 1, "k": 2}]}`, "list.k"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := writeConfigFile(t, dir, strings.ReplaceAll(name, " ", "-")+".json", tc.body)
+			_, err := New(WithConfigFile(path))
+			assertConfigError(t, err, path)
+			want := `duplicate key "` + tc.key + `"`
+			if err == nil || !strings.HasSuffix(err.Error(), want) {
+				t.Errorf("error = %v, want it to end with %s", err, want)
+			}
+		})
+	}
+}
+
+// root@Sources: a key that is also the dot-prefix of another key in one
+// file names a leaf and a branch at once and fails as a duplicate.
+func TestConfigFileLeafAndBranchCollisionFails(t *testing.T) {
+	clearConfigEnv(t)
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"dotted map beside nested":  `{"a.b": {"c": 1}, "a": {"b": {"c": 2}}}`,
+		"dotted leaf beside nested": `{"a.b": 5, "a": {"b": {"c": 1}}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := writeConfigFile(t, dir, strings.ReplaceAll(name, " ", "-")+".json", body)
+			_, err := New(WithConfigFile(path))
+			assertConfigError(t, err, path)
+			if err == nil || !strings.HasSuffix(err.Error(), `duplicate key "a.b"`) {
+				t.Errorf("error = %v, want duplicate key \"a.b\"", err)
+			}
+		})
+	}
+}

@@ -18,7 +18,9 @@ content: |
      inherit key, "config.inherit" by default. The parent prefix is read
      from the config's own namespace, without consulting inheritance, on
      the first lookup that needs it; the resolved parent is cached
-     afterward.
+     afterward. When that first resolution happens during a load that
+     re-reads the config files and a file holds a string inherit value,
+     the freshly read file value is used, not the one cached earlier.
   2. Constructor-based inheritance: a string passed as the inherit option
      fixes the parent prefix at construction.
   3. Each level of inheritance consumes one unit of inherit depth. The
@@ -103,6 +105,12 @@ ERROR:
     MUST: 'reject with the error "Could not open toxin cache: <cause>"'
   - WHEN: 'a config file is missing or unreadable, holds malformed JSON or trailing data after its value, or holds a top-level value other than an object'
     MUST: 'reject with the error "Could not read toxin config: <cause>", the cause naming the file path'
+    USES: root@Sources
+  - WHEN: 'one config file repeats a member name within one object, holds two entries naming the same canonical key, such as a dotted key and its nested spelling or keys differing only by case when case-insensitive, or holds a key that is also the dot-prefix of another key'
+    MUST: 'reject with the error ''Could not read toxin config: <path>: duplicate key "<key>"'' without reading any later file'
+    USES: root@Sources
+  - WHEN: 'a file cache is configured and a config file is the cache file for the prefix, by cleaned absolute path, by the same file on disk, or through a symlinked parent directory'
+    MUST: 'reject with the error "config file <path> is the file cache for this prefix" before the cache directory is opened'
     USES: root@Sources
 ---
 spec: Config.Endpoints
@@ -250,7 +258,8 @@ SIDE-EFFECT:
     MUST: 'write every loaded key to etcd, the active config-file keys included, merged over what exists rather than replacing it, a supplied config winning over the config-file values per key'
     USES: root@Sources
   - WHEN: 'no cache file was read, fileCacheOnly is unset, and a file cache is configured'
-    MUST: 'save the cache file after loading'
+    MUST: 'save the backing settings without the config-file keys to the cache file after loading'
+    USES: root@Sources
   - WHEN: 'no config is given'
     MUST: 'overlay the config-file keys on the loaded keys, a later file winning per key, including when a cache file was read'
     USES: root@Sources

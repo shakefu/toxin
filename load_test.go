@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/shakefu/toxin/internal/etcd"
@@ -524,5 +525,253 @@ func TestLoadWriteThroughKeepsConfigFileTypes(t *testing.T) {
 		if !isMap || !jsonEqual(t, decoded, want) {
 			t.Errorf("decoded %s = %#v from %q, want the object %v", key, etcd.DecodeValue(stored), stored, want)
 		}
+	}
+}
+
+// readCacheFile decodes the file cache's JSON file, failing the test when
+// it cannot be read.
+func readCacheFile(t *testing.T, fc *FileCache) map[string]any {
+	t.Helper()
+	data, err := os.ReadFile(fc.Filename())
+	if err != nil {
+		t.Fatalf("reading the cache file: %v", err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(data, &m); err != nil {
+		t.Fatalf("decoding the cache file %s: %v", data, err)
+	}
+	return m
+}
+
+// 20-api@Config.Load::SIDE-EFFECT and root@Sources: the cache file saves
+// the backing settings alone, so a key removed from a config file is gone
+// after a clearing reload instead of resurfacing from the cache file.
+func TestLoadCacheFileOmitsConfigFileOnlyKeys(t *testing.T) {
+	raw := newRawClient(t)
+	_, _, _ = raw.Delete(t.Context(), "/load-cf-backing", true)
+	rawPut(t, raw, "/load-cf-backing/etcd.only", `"etcd"`)
+	dir, cacheDir := t.TempDir(), t.TempDir()
+	path := writeConfigFile(t, dir, "app.json", `{"json": {"only": "file"}}`)
+
+	t.Setenv("TOXIN_CONFIG", "")
+	c := newTestConfig(t, WithPrefix("load-cf-backing/"), WithFileCache(cacheDir), WithConfigFile(path))
+	if _, err := c.Load(); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	saved := readCacheFile(t, c.fileCache)
+	if _, ok := saved["json.only"]; ok {
+		t.Errorf("cache file holds the config-file key: %v", saved)
+	}
+	if saved["etcd.only"] != "etcd" {
+		t.Errorf("cache file etcd.only = %v, want etcd", saved["etcd.only"])
+	}
+
+	writeConfigFile(t, dir, "app.json", `{}`)
+	if err := c.Reload(true); err != nil {
+		t.Fatalf("Reload(true): %v", err)
+	}
+	if got := getCached(t, c, "json.only"); got != nil {
+		t.Errorf("after Reload(true) json.only = %v, want it gone", got)
+	}
+	if _, ok := readCacheFile(t, c.fileCache)["json.only"]; ok {
+		t.Error("cache file holds json.only after its removal from the config file")
+	}
+}
+
+// root@Sources: a config-file key shadowing an etcd value, once removed
+// from the file, gives way to the etcd value again on a clearing reload.
+func TestReloadRestoresEtcdValueShadowedByRemovedFileKey(t *testing.T) {
+	raw := newRawClient(t)
+	_, _, _ = raw.Delete(t.Context(), "/load-cf-shadow", true)
+	rawPut(t, raw, "/load-cf-shadow/shared", `"etcd"`)
+	dir, cacheDir := t.TempDir(), t.TempDir()
+	path := writeConfigFile(t, dir, "app.json", `{"shared": "file"}`)
+
+	t.Setenv("TOXIN_CONFIG", "")
+	c := newTestConfig(t, WithPrefix("load-cf-shadow/"), WithFileCache(cacheDir), WithConfigFile(path))
+	if _, err := c.Load(); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := getCached(t, c, "shared"); got != "file" {
+		t.Fatalf("shared = %v, want the file value", got)
+	}
+	if got := readCacheFile(t, c.fileCache)["shared"]; got != "etcd" {
+		t.Errorf("cache file shared = %v, want the backing etcd value", got)
+	}
+
+	writeConfigFile(t, dir, "app.json", `{}`)
+	if err := c.Reload(true); err != nil {
+		t.Fatalf("Reload(true): %v", err)
+	}
+	if got := getCached(t, c, "shared"); got != "etcd" {
+		t.Errorf("after Reload(true) shared = %v, want the etcd value back", got)
+	}
+}
+
+// root@Sources: without etcd, a config file's secret never reaches the
+// cache file, which holds the empty backing settings.
+func TestLoadNoEtcdCacheFileHoldsNoConfigFileSecret(t *testing.T) {
+	clearConfigEnv(t)
+	cacheDir := t.TempDir()
+	path := writeConfigFile(t, t.TempDir(), "app.json", `{"db": {"password": "s3cr3t"}}`)
+	c, err := New(WithPrefix("load-cf-secret/"), WithFileCache(cacheDir), WithConfigFile(path))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := c.Load(); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := getCached(t, c, "db.password"); got != "s3cr3t" {
+		t.Errorf("db.password = %v, want the file value served", got)
+	}
+	data, err := os.ReadFile(c.fileCache.Filename())
+	if err != nil {
+		t.Fatalf("reading the cache file: %v", err)
+	}
+	if string(data) != "{}" {
+		t.Errorf("cache file = %s, want {}", data)
+	}
+}
+
+// parentPrefix reads the resolved parent's prefix, "" while unresolved.
+func parentPrefix(c *Config) string {
+	c.resolveMu.Lock()
+	defer c.resolveMu.Unlock()
+	if c.parent == nil {
+		return ""
+	}
+	return c.parent.prefix
+}
+
+// 20-api@Inheritance and root@Sources: the first parent resolution of a
+// load uses the inherit key the re-read config files hold, not the value
+// cached at construction; a failed read leaves the parent unresolved, and
+// a resolved parent stays fixed for the config's life.
+func TestLoadFirstInheritResolutionUsesStagedConfigFiles(t *testing.T) {
+	raw := newRawClient(t)
+	for _, ns := range []string{"/load-inh-child", "/load-inh-a", "/load-inh-b"} {
+		_, _, _ = raw.Delete(t.Context(), ns, true)
+	}
+	rawPut(t, raw, "/load-inh-a/key", `"a"`)
+	rawPut(t, raw, "/load-inh-b/key", `"b"`)
+	rawPut(t, raw, "/load-inh-child/own", `"own"`)
+	dir := t.TempDir()
+	path := writeConfigFile(t, dir, "app.json", `{"config": {"inherit": "load-inh-a/"}}`)
+
+	t.Setenv("TOXIN_CONFIG", "")
+	c := newTestConfig(t, WithPrefix("load-inh-child/"), WithConfigFile(path))
+
+	// A failed read before the first load resolves nothing.
+	writeConfigFile(t, dir, "app.json", `{`)
+	assertConfigError(t, c.Reload(false), path)
+	if got := parentPrefix(c); got != "" {
+		t.Errorf("after a failed read parent = %q, want unresolved", got)
+	}
+
+	writeConfigFile(t, dir, "app.json", `{"config": {"inherit": "load-inh-b/"}}`)
+	cache, err := c.Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := parentPrefix(c); got != "load-inh-b/" {
+		t.Errorf("parent = %q, want load-inh-b/ from the re-read file", got)
+	}
+	if cache["key"] != "b" {
+		t.Errorf("inherited key = %v, want b", cache["key"])
+	}
+
+	writeConfigFile(t, dir, "app.json", `{"config": {"inherit": "load-inh-a/"}}`)
+	if err := c.Reload(true); err != nil {
+		t.Fatalf("Reload(true): %v", err)
+	}
+	if got := parentPrefix(c); got != "load-inh-b/" {
+		t.Errorf("after Reload parent = %q, want it fixed at load-inh-b/", got)
+	}
+}
+
+// 20-api@Inheritance: a parent staged from the re-read config files is
+// withdrawn when the load's source read then fails, and a later successful
+// load resolves it from the staged file value.
+func TestLoadFailedReadWithdrawsStagedParent(t *testing.T) {
+	clearConfigEnv(t)
+	cacheDir := t.TempDir()
+	dir := t.TempDir()
+	path := writeConfigFile(t, dir, "app.json", `{"config": {"inherit": "stale-parent/"}}`)
+	c, err := New(WithPrefix("load-unstage/"), WithFileCache(cacheDir), WithConfigFile(path))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	writeConfigFile(t, dir, "app.json", `{"config": {"inherit": "fresh-parent/"}}`)
+	if err := os.WriteFile(c.fileCache.Filename(), []byte(`{`), 0o600); err != nil {
+		t.Fatalf("corrupting the cache file: %v", err)
+	}
+	if err := c.Reload(false); err == nil {
+		t.Fatal("Reload over a corrupt cache file succeeded")
+	}
+	if got := parentPrefix(c); got != "" {
+		t.Errorf("after a failed load parent = %q, want unresolved", got)
+	}
+
+	if err := os.Remove(c.fileCache.Filename()); err != nil {
+		t.Fatalf("removing the cache file: %v", err)
+	}
+	if _, err := c.Load(); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := parentPrefix(c); got != "fresh-parent/" {
+		t.Errorf("parent = %q, want fresh-parent/ from the staged file", got)
+	}
+}
+
+// 20-api@Config.Load::SIDE-EFFECT: an explicit Set that replaced a
+// config-file value is backing data and survives into the cache file.
+func TestLoadCacheFileKeepsSetOverConfigFileKey(t *testing.T) {
+	clearConfigEnv(t)
+	path := writeConfigFile(t, t.TempDir(), "app.json", `{"a": "file"}`)
+	c, err := New(WithPrefix("load-cf-set/"), WithFileCache(t.TempDir()), WithConfigFile(path))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := c.Set("a", "set"); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	if _, err := c.Load(WithConfig(map[string]any{"z": 1})); err != nil {
+		t.Fatalf("Load(WithConfig): %v", err)
+	}
+	saved := readCacheFile(t, c.fileCache)
+	if saved["a"] != "set" || !jsonEqual(t, saved["z"], 1) {
+		t.Errorf("cache file = %v, want a=set and z=1", saved)
+	}
+}
+
+// root@Sources: a credential dropped from a config file stays live after a
+// merging load but never reaches the cache file on a later save.
+func TestLoadDroppedConfigFileSecretNeverSaved(t *testing.T) {
+	clearConfigEnv(t)
+	dir := t.TempDir()
+	path := writeConfigFile(t, dir, "app.json", `{"db": {"password": "s3cr3t"}}`)
+	c, err := New(WithPrefix("load-cf-dropped/"), WithFileCache(t.TempDir()), WithConfigFile(path))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	writeConfigFile(t, dir, "app.json", `{}`)
+	if _, err := c.Load(); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := getCached(t, c, "db.password"); got != "s3cr3t" {
+		t.Errorf("after a merging Load db.password = %v, want it still live", got)
+	}
+	if err := os.Remove(c.fileCache.Filename()); err != nil {
+		t.Fatalf("removing the cache file: %v", err)
+	}
+	if _, err := c.Load(); err != nil {
+		t.Fatalf("second Load: %v", err)
+	}
+	data, err := os.ReadFile(c.fileCache.Filename())
+	if err != nil {
+		t.Fatalf("reading the cache file: %v", err)
+	}
+	if strings.Contains(string(data), "s3cr3t") {
+		t.Errorf("cache file holds the dropped secret: %s", data)
 	}
 }

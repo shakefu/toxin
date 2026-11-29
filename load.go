@@ -26,8 +26,10 @@ import (
 // loading, the loaded keys are merged into the cache, cacheOnly false
 // writes every loaded key, config-file keys included, to configured etcd —
 // merged over what exists rather than replacing it — and a configured file
-// cache is saved after loading. FileCacheOnly never contacts etcd. Config
-// files are never written. The registered reload hooks run after the load.
+// cache is saved after loading with the backing settings alone, never a
+// value only a config file supplies. FileCacheOnly never contacts etcd.
+// Config files are never written, and a config file that is the cache file
+// fails the load. The registered reload hooks run after the load.
 //
 // Every source is read before the cache is touched: a config file that
 // cannot be read fails the load with "Could not read toxin config:
@@ -41,7 +43,16 @@ func (c *Config) Load(opts ...CallOption) (map[string]any, error) {
 // load performs Load; with clear set the cache is wiped as the loaded
 // sources are installed, after every source was read successfully.
 func (c *Config) load(o callConfig, clear bool) (map[string]any, error) {
+	// The cache file must never be a config file, also when a symlink
+	// changed since construction.
+	if c.fileCache != nil {
+		if err := configFilesCollide(c.fileCache.dir, c.fileCache.prefix, c.configFiles); err != nil {
+			return nil, err
+		}
+	}
+
 	var flat, files map[string]any
+	installed := false
 	// A supplied config is an explicit in-process write: it does not
 	// re-read the config files.
 	reread := !o.hasConfig
@@ -51,6 +62,17 @@ func (c *Config) load(o callConfig, clear bool) (map[string]any, error) {
 		var err error
 		if files, err = c.readConfigFiles(); err != nil {
 			return nil, err
+		}
+		// The first parent resolution uses the inherit key the files hold
+		// now, not the value cached at construction; it is withdrawn if a
+		// source read fails before the load installs.
+		if o.allowInherited && c.cacheOn {
+			staged := c.stageInheritParent(files)
+			defer func() {
+				if !installed {
+					c.unstageInheritParent(staged)
+				}
+			}()
 		}
 	}
 
@@ -65,12 +87,14 @@ func (c *Config) load(o callConfig, clear bool) (map[string]any, error) {
 			}
 			if read {
 				c.install(clear, true, cached, reread, files)
+				installed = true
 				c.runHooks()
 				return c.cacheSnapshot(), nil
 			}
 		}
 		if o.fileCacheOnly {
 			c.install(clear, false, nil, reread, files)
+			installed = true
 			c.runHooks()
 			return c.cacheSnapshot(), nil
 		}
@@ -94,7 +118,8 @@ func (c *Config) load(o callConfig, clear bool) (map[string]any, error) {
 		flat = lowered
 	}
 
-	c.install(clear || !o.merge, false, flat, reread, files)
+	backing := c.install(clear || !o.merge, false, flat, reread, files)
+	installed = true
 
 	if !o.cacheOnly && c.client != nil {
 		// Config-file values reach etcd only on an explicit write-through
@@ -124,7 +149,9 @@ func (c *Config) load(o callConfig, clear bool) (map[string]any, error) {
 	}
 
 	if c.fileCache != nil {
-		if err := c.fileCache.Save(c.cacheSnapshot()); err != nil {
+		// The cache file caches the backing source alone: config-file keys,
+		// which may hold secrets, are never written to it.
+		if err := c.fileCache.Save(backing); err != nil {
 			return nil, err
 		}
 	}
@@ -139,7 +166,14 @@ func (c *Config) load(o callConfig, clear bool) (map[string]any, error) {
 // key. The loaded source map is merged in, only into absent keys when
 // fillAbsent (the file cache's rule, so fresh values win). With reread the
 // config files overlay the result and become the active overrides.
-func (c *Config) install(clear, fillAbsent bool, loaded map[string]any, reread bool, files map[string]any) {
+//
+// It returns the backing settings, the values a file cache may persist:
+// the cache before the overlay without any value a config file supplied,
+// now or on an earlier read, merged with the loaded source. A loaded value
+// a config file shadows is kept, since it is what the key falls back to
+// once the file drops it, and so is an explicit Set that replaced a file
+// value; a value only a config file supplies is never included.
+func (c *Config) install(clear, fillAbsent bool, loaded map[string]any, reread bool, files map[string]any) map[string]any {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if clear {
@@ -150,20 +184,34 @@ func (c *Config) install(clear, fillAbsent bool, loaded map[string]any, reread b
 			}
 		}
 	}
+	backing := make(map[string]any, len(c.cache)+len(loaded))
+	for k, v := range c.cache {
+		if !c.fileDerived(k, v) {
+			backing[k] = v
+		}
+	}
 	for k, v := range loaded {
 		if fillAbsent {
+			if _, ok := backing[k]; !ok {
+				backing[k] = v
+			}
 			if _, ok := c.cache[k]; ok {
 				continue
 			}
+		} else {
+			backing[k] = v
 		}
 		c.cache[k] = v
 	}
+	oldOverrides := c.fileOverrides
 	if reread {
 		for k, v := range files {
 			c.cache[k] = v
 		}
 		c.fileOverrides = files
 	}
+	c.pruneStaleFileValues(oldOverrides, reread)
+	return backing
 }
 
 // readFileCache fills the cache from the cache file, only for keys not

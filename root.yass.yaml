@@ -96,14 +96,29 @@ content: |
   load without a supplied config; their keys are served from the settings
   cache with no load and, without etcd, no network I/O. Each file holds
   one JSON object, flattened into dot-notation keys like a supplied
-  config. All files are read before the cache is touched, so a file that
-  cannot be read fails the load and leaves the live settings intact.
-  Config files are read-only to toxin: they are never written, and their
+  config. Within one file, a member name repeated in one object, two
+  entries that name the same canonical key — a dotted key and its nested
+  spelling, or keys that differ only by case under case-insensitive mode —
+  and a key that is also the dot-prefix of another key, naming a leaf and
+  a branch at once, each fail the read with a duplicate-key error; across
+  files the later file still wins. All files are read before the
+  cache is touched, so a file that cannot be read fails the load and
+  leaves the live settings intact. A load that re-reads the files resolves
+  a not yet resolved inherit parent from their inherit key before reading
+  the namespace; a parent once resolved stays fixed.
+  Config files are read-only to toxin: they are never written, a config
+  file that is the file cache for the prefix is rejected, and their
   values reach etcd only through a load that explicitly writes through.
+  The file cache persists the backing settings alone, never a value a
+  config file supplies or supplied on an earlier read and still live
+  after a merging load, so a key dropped from a file falls back to the
+  backing value on the next clearing reload. An explicit Set that
+  replaced a config-file value is backing data and is persisted.
   An etcd watch event does not displace a config-file value, and a watched
   directory delete keeps them. Clear is an explicit in-process action that
-  outranks the files: it empties their values too, and etcd events apply
-  to those keys again until the next load re-reads the files.
+  outranks the files: it empties their values too, also when the
+  namespace is already empty, and etcd events apply to those keys again
+  until the next load re-reads the files.
   Because they are served through the settings cache, a configuration
   with caching disabled, or a read that bypasses the cache, does not
   consult them; with etcd, such a bypassing read that caches its result

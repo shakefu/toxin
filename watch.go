@@ -87,6 +87,7 @@ func (c *Config) emptyCacheKeepingFiles() {
 	for k, v := range c.fileOverrides {
 		c.cache[k] = v
 	}
+	c.staleFileValues = nil
 }
 
 // Close stops the config's watcher without closing the cluster connection
