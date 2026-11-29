@@ -173,18 +173,22 @@ func (b *breaker) trip(e *Error, readyNow bool) {
 // settle records how a call finished and returns its error in the shape
 // this layer produces. Success, or any failure that shows the cluster
 // answered, closes the breaker; a transport or deadline failure trips it.
-// A call the caller cancelled or whose deadline the caller set leaves the
-// breaker untouched, because it says nothing about the cluster.
+// A cancellation, transport or deadline failure on a call the caller
+// cancelled or whose deadline the caller set leaves the breaker untouched,
+// because it says nothing about the cluster; any other failure on such a
+// call is still the cluster's answer and closes it.
 func (b *breaker) settle(ctx context.Context, err error, connReady func() bool) error {
 	if err == nil {
 		b.reset()
 		return nil
 	}
 	wrapped := wrapError(err)
-	if ctx.Err() != nil {
+	if ctx.Err() != nil && (transportFailure(err) || cancelled(err)) {
 		return wrapped
 	}
 	if !transportFailure(err) {
+		// The cluster answered, so the breaker closes even when the
+		// caller's context ended at the same moment.
 		b.reset()
 		return wrapped
 	}
@@ -197,6 +201,12 @@ func (b *breaker) settle(ctx context.Context, err error, connReady func() bool) 
 	ready := b.readyFunc(connReady)
 	b.trip(e, ready != nil && ready())
 	return wrapped
+}
+
+// cancelled reports whether err is a cancellation rather than an answer
+// from the cluster.
+func cancelled(err error) bool {
+	return errors.Is(err, context.Canceled) || status.Code(err) == codes.Canceled
 }
 
 // transportFailure reports whether err says the cluster could not be
