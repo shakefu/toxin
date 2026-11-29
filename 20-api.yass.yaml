@@ -25,7 +25,10 @@ content: |
      default depth is two; a depth of zero disables inheritance. A parent
      instance inherits further only with depth remaining.
   4. A missing, non-string, or unreadable inherit value disables
-     inheritance for the rest of the config's life.
+     inheritance for the rest of the config's life. A read the circuit
+     breaker skips (`ErrCircuitOpen`) is not unreadable: it leaves
+     inheritance enabled and the parent unresolved, so the next lookup
+     that needs it retries; only a read that actually failed disables it.
   5. Resolution order is parent first: the child's own keys win over equal
      keys in any ancestor.
   6. A parent namespace that holds nothing is not an error; the child

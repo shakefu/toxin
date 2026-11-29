@@ -410,9 +410,11 @@ func (c *Config) loadLocalSource() error {
 // parentConfig returns the parent configuration, resolving it from the
 // inherit key on the first lookup that needs it; the resolved parent is
 // cached afterward. The inherit key is read from the config's own
-// namespace, without consulting inheritance. A missing, non-string or
-// unreadable inherit value disables inheritance for the rest of the
-// config's life.
+// namespace, without consulting inheritance. A read the circuit breaker
+// skips (etcd.Skipped) leaves inheritance enabled and the parent
+// unresolved, so the next lookup that needs it retries. A missing or
+// non-string inherit value, or a read that actually failed, disables
+// inheritance for the rest of the config's life.
 func (c *Config) parentConfig() *Config {
 	c.resolveMu.Lock()
 	defer c.resolveMu.Unlock()
