@@ -22,7 +22,8 @@ references live in the sibling repos `../pyconfig` and `../jetconfig`.
   `WithConfigFiles`, `TOXIN_CONFIG`); precedence is `root@Sources`.
   Files are read into a fresh map before the cache is touched, and
   `Config.fileOverrides` (under `Config.mu`) keeps watch events from
-  displacing their values.
+  displacing their values. The file cache saves only the backing
+  settings `install` returns, never config-file-only keys.
 - `cmd/toxin` — the binary's `main`; version is set at link time.
 - `internal/etcd` — the etcd v3 client layer behind `10-etcd3`. `New`
   reads `TOXIN_ETCD`/`TOXIN_AUTH`/`TOXIN_SSL_*`; `NewWithOptions` takes

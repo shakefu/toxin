@@ -189,6 +189,10 @@ type Config struct {
 	// Guarded by mu, so a watch event's check and store are atomic with
 	// respect to a load's overlay.
 	fileOverrides map[string]any
+	// staleFileValues holds values a config file supplied on an earlier
+	// read and no longer supplies, still live in the cache after a merging
+	// load. They are never saved to the file cache. Guarded by mu.
+	staleFileValues map[string]any
 
 	// resolveMu serializes inheritance state and lazy resolution of parent.
 	resolveMu sync.Mutex
@@ -307,6 +311,10 @@ func New(opts ...Option) (*Config, error) {
 	}
 
 	if o.fileCache != "" {
+		// A config file is read-only: it must not be the cache file.
+		if err := configFilesCollide(o.fileCache, c.prefix, c.configFiles); err != nil {
+			return nil, err
+		}
 		if err := openFileCacheDir(o.fileCache); err != nil {
 			return nil, err
 		}
@@ -540,6 +548,7 @@ func (c *Config) emptyCache() {
 	defer c.mu.Unlock()
 	c.cache = map[string]any{}
 	c.fileOverrides = nil
+	c.staleFileValues = nil
 }
 
 // cacheSnapshot copies the cache map.

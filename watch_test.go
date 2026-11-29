@@ -382,3 +382,29 @@ func TestWatchKeepsSetValueOnConfigFileKey(t *testing.T) {
 		t.Errorf("app.key = %v, want the Set value kept over the etcd event", got)
 	}
 }
+
+// root@Sources: a Clear that finds the namespace already empty still
+// outranks the config files, so a later watched set on a formerly
+// file-supplied key is stored.
+func TestWatchAppliesToConfigFileKeysAfterClearOfEmptyNamespace(t *testing.T) {
+	raw := newRawClient(t)
+	_, _, _ = raw.Delete(t.Context(), "/watch-cf-empty", true)
+	path := writeConfigFile(t, t.TempDir(), "app.json", `{"app": {"key": "file"}}`)
+	t.Setenv("TOXIN_CONFIG", "")
+	c := newTestConfig(t, WithPrefix("watch-cf-empty/"), WithWatch(true), WithAllowClear(true), WithConfigFile(path))
+	t.Cleanup(func() { _ = c.Close() })
+
+	// The namespace holds nothing, so this Clear takes the not-found path.
+	if err := c.Clear(); err != nil {
+		t.Fatalf("Clear: %v", err)
+	}
+	if got, _ := c.Get("app.key", nil, CacheOnly(true)); got != nil {
+		t.Errorf("after Clear app.key = %v, want the config-file value dropped", got)
+	}
+	ensureWatching(t, raw, c, "watch-cf-empty/")
+	rawPut(t, raw, "/watch-cf-empty/app.key", `"etcd"`)
+	waitFor(t, 10*time.Second, "the watched value on the formerly file-supplied key", func() bool {
+		got, _ := c.Get("app.key", nil, CacheOnly(true))
+		return got == "etcd"
+	})
+}

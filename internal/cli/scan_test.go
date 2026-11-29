@@ -422,6 +422,36 @@ live.set = "live-value"
 	}
 }
 
+// cli.Scan RETURN: --load-configs shows the effective values a process in
+// this environment resolves, so a TOXIN_CONFIG file overrides an etcd value
+// in place and a key only the file supplies is appended.
+func TestScanLoadConfigsShowsConfigFileValues(t *testing.T) {
+	etcdEnv(t)
+	conf := newTestConfig(t, "config/")
+	if err := conf.Set("live.set", "live-value"); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "app.json")
+	body := `{"live": {"set": "file-value"}, "fileonly": {"key": "from-file"}}`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TOXIN_CONFIG", path)
+
+	out, errOut, code := runCLI("-f", "testdata/live.go", "-c", "-l")
+	if code != 0 {
+		t.Fatalf("exit code %d, stderr %q", code, errOut)
+	}
+	for _, want := range []string{
+		"live.set = \"file-value\"\n",
+		"fileonly.key = \"from-file\"\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("stdout =\n%s\nwant a line %q", out, want)
+		}
+	}
+}
+
 // cli.Scan RETURN: with --source and --load-configs, "# Loaded config" is
 // prepended above the keys appended from the configuration.
 func TestScanLoadConfigsLoadedConfigAnnotation(t *testing.T) {

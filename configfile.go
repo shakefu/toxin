@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"reflect"
+	"sort"
 	"strings"
 )
 
@@ -42,14 +45,224 @@ func (c *Config) readConfigFiles() (map[string]any, error) {
 			// An empty object contributes no keys.
 			continue
 		}
-		// Within one file, keys that differ only by case collide under
-		// case-insensitive mode and resolve in map iteration order, as with
-		// Load(WithConfig(...)). Across files the later file still wins.
-		for k, v := range flattenConfig(obj) {
-			out[c.coerceKey(k)] = v
+		flat, err := c.flattenConfigFile(path, obj)
+		if err != nil {
+			return nil, err
+		}
+		// Across files the later file wins per key.
+		for k, v := range flat {
+			out[k] = v
 		}
 	}
 	return out, nil
+}
+
+// flattenConfigFile flattens one config file's object into canonical
+// (case-coerced) dot-notation keys with the same shape rules as
+// flattenConfig, walking keys in sorted order. Two entries in one file that
+// name the same canonical key — a dotted key and its nested spelling, or
+// keys that differ only by case under case-insensitive mode — fail with
+// "Could not read toxin config: <path>: duplicate key "<key>"", so a file
+// never resolves a collision by map iteration order.
+func (c *Config) flattenConfigFile(path string, obj map[string]any) (map[string]any, error) {
+	out := map[string]any{}
+	var walk func(cur map[string]any, prop string) error
+	put := func(name string, v any) error {
+		k := c.coerceKey(name)
+		if _, dup := out[k]; dup {
+			return fmt.Errorf("Could not read toxin config: %s: duplicate key %q", path, k)
+		}
+		out[k] = v
+		return nil
+	}
+	walk = func(cur map[string]any, prop string) error {
+		if len(cur) == 0 {
+			return put(prop, map[string]any{})
+		}
+		keys := make([]string, 0, len(cur))
+		for k := range cur {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			v := cur[k]
+			if prop == "" && hasInnerDot(k) {
+				if err := put(k, v); err != nil {
+					return err
+				}
+				continue
+			}
+			name := k
+			if prop != "" {
+				name = prop + "." + k
+			}
+			if child, ok := v.(map[string]any); ok {
+				if err := walk(child, name); err != nil {
+					return err
+				}
+				continue
+			}
+			if err := put(name, v); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := walk(obj, ""); err != nil {
+		return nil, err
+	}
+	// A key that is also a dot-prefix of another key names a leaf and a
+	// branch at once, e.g. "a.b" as a map beside a nested "a.b.c".
+	keys := make([]string, 0, len(out))
+	for k := range out {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		for i := 1; i < len(k); i++ {
+			if k[i] != '.' {
+				continue
+			}
+			if _, ok := out[k[:i]]; ok {
+				return nil, fmt.Errorf("Could not read toxin config: %s: duplicate key %q", path, k[:i])
+			}
+		}
+	}
+	return out, nil
+}
+
+// configFilesCollide fails when a config file is the file cache toxin
+// writes for this prefix in dir: the same cleaned absolute path, the same
+// file on disk, or the same path once the parent directories' symlinks are
+// resolved. A config file is read-only to toxin, so it must never be the
+// file the cache saves over.
+func configFilesCollide(dir, prefix string, files []string) error {
+	cache := NewFileCache(prefix, dir).Filename()
+	cacheAbs, err := filepath.Abs(cache)
+	if err != nil {
+		cacheAbs = filepath.Clean(cache)
+	}
+	cacheInfo, cacheStatErr := os.Stat(cacheAbs)
+	cacheReal := resolveParent(cacheAbs)
+	for _, f := range files {
+		abs, err := filepath.Abs(f)
+		if err != nil {
+			abs = filepath.Clean(f)
+		}
+		same := abs == cacheAbs
+		if !same && cacheStatErr == nil {
+			if info, err := os.Stat(abs); err == nil && os.SameFile(info, cacheInfo) {
+				same = true
+			}
+		}
+		if !same && cacheReal != "" && resolveParent(abs) == cacheReal {
+			same = true
+		}
+		if same {
+			return fmt.Errorf("config file %s is the file cache for this prefix", f)
+		}
+	}
+	return nil
+}
+
+// resolveParent resolves the symlinks in an absolute path's parent
+// directory and rejoins the base name, or returns "" when the parent
+// cannot be resolved.
+func resolveParent(abs string) string {
+	parent, err := filepath.EvalSymlinks(filepath.Dir(abs))
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(parent, filepath.Base(abs))
+}
+
+// stageInheritParent resolves a still-unresolved key-based parent from the
+// freshly read config-file values, so the first inherited lookup of a load
+// uses the inherit key the files hold now rather than the value cached at
+// construction. An already-resolved parent stays fixed, and a file without
+// a string inherit value leaves resolution to the usual lazy rule. It
+// returns the staged parent, nil when nothing was staged, for
+// unstageInheritParent to withdraw should the load fail.
+func (c *Config) stageInheritParent(files map[string]any) *Config {
+	c.resolveMu.Lock()
+	defer c.resolveMu.Unlock()
+	if c.parent != nil || !c.inherit {
+		return nil
+	}
+	if prefix, ok := files[c.coerceKey(c.inheritKey)].(string); ok {
+		c.parent = c.makeParent(prefix)
+		return c.parent
+	}
+	return nil
+}
+
+// unstageInheritParent withdraws a parent staged by a load that then
+// failed before installing, leaving the parent unresolved again.
+func (c *Config) unstageInheritParent(staged *Config) {
+	if staged == nil {
+		return
+	}
+	c.resolveMu.Lock()
+	defer c.resolveMu.Unlock()
+	if c.parent == staged {
+		c.parent = nil
+	}
+}
+
+// fileDerived reports whether a cached value still is the one a config
+// file supplied, now or on an earlier read, so it must not be saved to the
+// file cache. A different value under the same key, from Set, a watch
+// event or a load, is backing data. The caller holds c.mu.
+func (c *Config) fileDerived(key string, value any) bool {
+	if v, ok := c.fileOverrides[key]; ok && reflect.DeepEqual(v, value) {
+		return true
+	}
+	if v, ok := c.staleFileValues[key]; ok && reflect.DeepEqual(v, value) {
+		return true
+	}
+	return false
+}
+
+// pruneStaleFileValues recomputes the stale config-file values after a
+// load: earlier stale values and, when the files were re-read, the old
+// overrides the new files dropped, each kept only while the cache still
+// holds that same value. The caller holds c.mu.
+func (c *Config) pruneStaleFileValues(oldOverrides map[string]any, reread bool) {
+	stale := map[string]any{}
+	keep := func(k string, v any) {
+		if _, supplied := c.fileOverrides[k]; supplied {
+			return
+		}
+		if cur, ok := c.cache[k]; ok && reflect.DeepEqual(cur, v) {
+			stale[k] = v
+		}
+	}
+	for k, v := range c.staleFileValues {
+		keep(k, v)
+	}
+	if reread {
+		for k, v := range oldOverrides {
+			keep(k, v)
+		}
+	}
+	if len(stale) == 0 {
+		stale = nil
+	}
+	c.staleFileValues = stale
+}
+
+// dropFileOverrides removes the active config-file values from the cache
+// and forgets them as overrides, leaving every other cached key in place:
+// a Clear that finds the namespace already empty still outranks the
+// config files, so etcd events apply to their keys again until the next
+// load re-reads the files.
+func (c *Config) dropFileOverrides() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for k := range c.fileOverrides {
+		delete(c.cache, k)
+	}
+	c.fileOverrides = nil
 }
 
 // readConfigFile reads one JSON config file holding a single top-level
@@ -69,15 +282,14 @@ func readConfigFile(path string) (map[string]any, error) {
 
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
-	var v any
-	if err := dec.Decode(&v); err != nil {
+	v, err := decodeJSONValue(dec, "")
+	if err != nil {
 		if err == io.EOF {
 			err = errors.New("empty file, want a JSON object")
 		}
 		return nil, fail(err)
 	}
-	var trailing any
-	if err := dec.Decode(&trailing); err != io.EOF {
+	if _, err := dec.Token(); err != io.EOF {
 		if err == nil {
 			err = errors.New("multiple JSON values")
 		}
@@ -88,6 +300,75 @@ func readConfigFile(path string) (map[string]any, error) {
 		return nil, fail(fmt.Errorf("top-level JSON value is %s, want an object", jsonKind(v)))
 	}
 	return obj, nil
+}
+
+// decodeJSONValue decodes one JSON value token by token, numbers as
+// json.Number, failing on a member name repeated within one object, which
+// encoding/json would otherwise resolve silently to the last value. prop is
+// the dotted path of the value, for the error.
+func decodeJSONValue(dec *json.Decoder, prop string) (any, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return tok, nil
+	}
+	switch delim {
+	case '{':
+		obj := map[string]any{}
+		for dec.More() {
+			kt, err := dec.Token()
+			if err != nil {
+				return nil, err
+			}
+			k, ok := kt.(string)
+			if !ok {
+				return nil, fmt.Errorf("invalid object key %v", kt)
+			}
+			name := k
+			if prop != "" {
+				name = prop + "." + k
+			}
+			if _, dup := obj[k]; dup {
+				return nil, fmt.Errorf("duplicate key %q", name)
+			}
+			v, err := decodeJSONValue(dec, name)
+			if err != nil {
+				return nil, unexpectedEOF(err)
+			}
+			obj[k] = v
+		}
+		if _, err := dec.Token(); err != nil {
+			return nil, unexpectedEOF(err)
+		}
+		return obj, nil
+	case '[':
+		arr := []any{}
+		for dec.More() {
+			v, err := decodeJSONValue(dec, prop)
+			if err != nil {
+				return nil, unexpectedEOF(err)
+			}
+			arr = append(arr, v)
+		}
+		if _, err := dec.Token(); err != nil {
+			return nil, unexpectedEOF(err)
+		}
+		return arr, nil
+	default:
+		return nil, fmt.Errorf("unexpected %v", delim)
+	}
+}
+
+// unexpectedEOF turns an end of input inside a value into a syntax error,
+// so only an input with no value at all reads as empty.
+func unexpectedEOF(err error) error {
+	if err == io.EOF {
+		return io.ErrUnexpectedEOF
+	}
+	return err
 }
 
 // jsonKind names the kind of a decoded JSON value for an error message.

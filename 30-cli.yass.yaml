@@ -109,7 +109,8 @@ RETURN:
   - WHEN: '--source and --load-configs are given'
     MUST: 'prepend "# Loaded config" above keys appended from the configuration'
   - WHEN: '--load-configs is given'
-    MUST: 'load the CLI-configured etcd namespace, print each found key''s current value in its place, and append keys that exist only in the configuration'
+    MUST: 'load the CLI-configured etcd namespace, print each found key''s current value in its place, and append keys that exist only in the configuration, the current values being the effective values a process in this environment resolves, including `TOXIN_CONFIG` config-file sources and `TOXIN_CACHE`'
+    USES: root@Sources
     SEE: cli.Main
   - WHEN: 'a found key''s current value is falsy'
     MUST: 'print the call''s default in its place, or "<not set>" when the call carries no default'

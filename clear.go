@@ -36,7 +36,9 @@ func (c *Config) Clear(opts ...CallOption) error {
 	_, count, err := c.client.Delete(context.Background(), c.prefix, true)
 	if err != nil {
 		if etcd.IsNotFound(err) {
-			// The namespace is already empty.
+			// The namespace is already empty; Clear still outranks the
+			// config files.
+			c.dropFileOverrides()
 			return nil
 		}
 		return err
