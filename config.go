@@ -193,6 +193,10 @@ type Config struct {
 	// read and no longer supplies, still live in the cache after a merging
 	// load. They are never saved to the file cache. Guarded by mu.
 	staleFileValues map[string]any
+	// explicitKeys holds the config-file keys an explicit Set (or a
+	// supplied config) overrode since the files were last read; loads
+	// without a re-read keep their values. Guarded by mu.
+	explicitKeys map[string]struct{}
 
 	// resolveMu serializes inheritance state and lazy resolution of parent.
 	resolveMu sync.Mutex
@@ -549,6 +553,7 @@ func (c *Config) emptyCache() {
 	c.cache = map[string]any{}
 	c.fileOverrides = nil
 	c.staleFileValues = nil
+	c.explicitKeys = nil
 }
 
 // cacheSnapshot copies the cache map.

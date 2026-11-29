@@ -19,8 +19,9 @@ content: |
      from the config's own namespace, without consulting inheritance, on
      the first lookup that needs it; the resolved parent is cached
      afterward. When that first resolution happens during a load that
-     re-reads the config files and a file holds a string inherit value,
-     the freshly read file value is used, not the one cached earlier.
+     re-reads the config files, the freshly read files decide, never an
+     inherit value cached from an earlier read of them; a file that
+     dropped the key leaves the namespace alone to decide.
   2. Constructor-based inheritance: a string passed as the inherit option
      fixes the parent prefix at construction.
   3. Each level of inheritance consumes one unit of inherit depth. The
@@ -255,7 +256,7 @@ SIDE-EFFECT:
   - WHEN: 'no cache file was read and fileCacheOnly is unset'
     MUST: 'merge the loaded keys into the cache'
   - WHEN: 'no cache file was read, fileCacheOnly is unset, cacheOnly is false, and etcd is configured'
-    MUST: 'write every loaded key to etcd, the active config-file keys included, merged over what exists rather than replacing it, a supplied config winning over the config-file values per key'
+    MUST: 'write every loaded key to etcd, the active config-file keys included, merged over what exists rather than replacing it, a supplied config winning over the config-file values per key and an explicit override of a config-file key that the supplied config omits keeping its value in etcd and in the cache'
     USES: root@Sources
   - WHEN: 'no cache file was read, fileCacheOnly is unset, and a file cache is configured'
     MUST: 'save the backing settings without the config-file keys to the cache file after loading'

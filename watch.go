@@ -88,6 +88,7 @@ func (c *Config) emptyCacheKeepingFiles() {
 		c.cache[k] = v
 	}
 	c.staleFileValues = nil
+	c.explicitKeys = nil
 }
 
 // Close stops the config's watcher without closing the cluster connection

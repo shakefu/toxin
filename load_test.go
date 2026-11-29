@@ -775,3 +775,180 @@ func TestLoadDroppedConfigFileSecretNeverSaved(t *testing.T) {
 		t.Errorf("cache file holds the dropped secret: %s", data)
 	}
 }
+
+// rawDecoded reads and decodes a raw etcd value, nil when absent.
+func rawDecoded(t *testing.T, raw *etcd.Client, key string) any {
+	t.Helper()
+	got, ok := rawGet(t, raw, key)
+	if !ok {
+		return nil
+	}
+	return etcd.DecodeValue(got)
+}
+
+// 20-api@Config.Load::SIDE-EFFECT and root@Sources: a merging write-through
+// load of a supplied config never reverts an explicit Set on a config-file
+// key the supplied config omits, in etcd or in memory.
+func TestLoadWriteThroughKeepsExplicitSetOnFileKey(t *testing.T) {
+	raw := newRawClient(t)
+	_, _, _ = raw.Delete(t.Context(), "/load-cf-explicit", true)
+	path := writeConfigFile(t, t.TempDir(), "app.json", `{"a": "file", "b": "file"}`)
+	t.Setenv("TOXIN_CONFIG", "")
+	c := newTestConfig(t, WithPrefix("load-cf-explicit/"), WithConfigFile(path))
+
+	if err := c.Set("a", "set"); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	if _, err := c.Load(WithConfig(map[string]any{"z": 1}), CacheOnly(false)); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := rawDecoded(t, raw, "/load-cf-explicit/a"); got != "set" {
+		t.Errorf("etcd a = %v, want the explicit set kept", got)
+	}
+	if got := getCached(t, c, "a"); got != "set" {
+		t.Errorf("cached a = %v, want the explicit set kept", got)
+	}
+	if got := rawDecoded(t, raw, "/load-cf-explicit/b"); got != "file" {
+		t.Errorf("etcd b = %v, want the file value written through", got)
+	}
+}
+
+// 20-api@Config.Load::SIDE-EFFECT: a supplied config that sets an
+// explicitly overridden key wins, and stays explicit for later loads.
+func TestLoadSuppliedConfigReplacesExplicitSet(t *testing.T) {
+	raw := newRawClient(t)
+	_, _, _ = raw.Delete(t.Context(), "/load-cf-replace", true)
+	path := writeConfigFile(t, t.TempDir(), "app.json", `{"a": "file"}`)
+	t.Setenv("TOXIN_CONFIG", "")
+	c := newTestConfig(t, WithPrefix("load-cf-replace/"), WithConfigFile(path))
+
+	if err := c.Set("a", "set"); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	if _, err := c.Load(WithConfig(map[string]any{"a": "given"}), CacheOnly(false)); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if _, err := c.Load(WithConfig(map[string]any{"z": 2}), CacheOnly(false)); err != nil {
+		t.Fatalf("second Load: %v", err)
+	}
+	if got := rawDecoded(t, raw, "/load-cf-replace/a"); got != "given" {
+		t.Errorf("etcd a = %v, want the supplied value", got)
+	}
+	if got := getCached(t, c, "a"); got != "given" {
+		t.Errorf("cached a = %v, want the supplied value", got)
+	}
+}
+
+// root@Sources: a Set of the very value a config file holds is still an
+// explicit override: it survives a load and is saved to the cache file.
+func TestLoadSameValueSetIsExplicit(t *testing.T) {
+	clearConfigEnv(t)
+	path := writeConfigFile(t, t.TempDir(), "app.json", `{"a": "file"}`)
+	c, err := New(WithPrefix("load-cf-same/"), WithFileCache(t.TempDir()), WithConfigFile(path))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := c.Set("a", "file"); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	if _, err := c.Load(WithConfig(map[string]any{"z": 1})); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := getCached(t, c, "a"); got != "file" {
+		t.Errorf("cached a = %v, want file", got)
+	}
+	if saved := readCacheFile(t, c.fileCache); saved["a"] != "file" {
+		t.Errorf("cache file = %v, want the explicit a saved", saved)
+	}
+}
+
+// root@Sources: a cache-bypassing read that caches the etcd value over a
+// config-file value is not an explicit override; a write-through load
+// still writes the file value.
+func TestLoadBypassGetIsNotExplicit(t *testing.T) {
+	raw := newRawClient(t)
+	_, _, _ = raw.Delete(t.Context(), "/load-cf-bypass", true)
+	rawPut(t, raw, "/load-cf-bypass/a", `"etcd"`)
+	path := writeConfigFile(t, t.TempDir(), "app.json", `{"a": "file"}`)
+	t.Setenv("TOXIN_CONFIG", "")
+	c := newTestConfig(t, WithPrefix("load-cf-bypass/"), WithConfigFile(path))
+
+	if got, err := c.Get("a", nil, Cached(false)); err != nil || got != "etcd" {
+		t.Fatalf("bypass Get = %v, %v; want etcd", got, err)
+	}
+	c.mu.Lock()
+	_, explicit := c.explicitKeys["a"]
+	c.mu.Unlock()
+	if explicit {
+		t.Error("a bypass Get marked a as explicit")
+	}
+	if _, err := c.Load(WithConfig(map[string]any{"z": 1}), CacheOnly(false)); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := rawDecoded(t, raw, "/load-cf-bypass/a"); got != "file" {
+		t.Errorf("etcd a = %v, want the file value written through", got)
+	}
+}
+
+// 20-api@Inheritance and root@Sources: a file that drops or retypes the
+// inherit key before the first inherited lookup never lets the stale
+// cached file value resolve the parent; the namespace decides instead. A
+// file that cannot be read fails the load and keeps the live value.
+func TestLoadDroppedInheritKeyIgnoresStaleFileValue(t *testing.T) {
+	raw := newRawClient(t)
+	for _, ns := range []string{"/load-inh-drop", "/load-inh-drop-ns", "/load-inh-drop-a"} {
+		_, _, _ = raw.Delete(t.Context(), ns, true)
+	}
+	rawPut(t, raw, "/load-inh-drop-a/key", `"a"`)
+	t.Setenv("TOXIN_CONFIG", "")
+	stale := `{"config": {"inherit": "load-inh-drop-a/"}}`
+
+	for name, tc := range map[string]struct {
+		body, nsInherit, want string
+	}{
+		"dropped with empty namespace": {`{}`, "", ""},
+		"dropped with namespace value": {`{}`, `"load-inh-drop-ns/"`, "load-inh-drop-ns/"},
+		"retyped to a number":          {`{"config": {"inherit": 5}}`, "", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, _, _ = raw.Delete(t.Context(), "/load-inh-drop", true)
+			rawPut(t, raw, "/load-inh-drop/own", `"own"`)
+			if tc.nsInherit != "" {
+				rawPut(t, raw, "/load-inh-drop/config.inherit", tc.nsInherit)
+			}
+			dir := t.TempDir()
+			path := writeConfigFile(t, dir, "app.json", stale)
+			c := newTestConfig(t, WithPrefix("load-inh-drop/"), WithConfigFile(path))
+			writeConfigFile(t, dir, "app.json", tc.body)
+			cache, err := c.Load()
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if got := parentPrefix(c); got != tc.want {
+				t.Errorf("parent = %q, want %q", got, tc.want)
+			}
+			if cache["key"] == "a" {
+				t.Error("inherited from the stale file parent")
+			}
+			if tc.want == "" && c.inheritanceEnabled() {
+				t.Error("inheritance still enabled, want it disabled by rule 4")
+			}
+		})
+	}
+
+	t.Run("corrupt file keeps the live value", func(t *testing.T) {
+		_, _, _ = raw.Delete(t.Context(), "/load-inh-drop", true)
+		rawPut(t, raw, "/load-inh-drop/own", `"own"`)
+		dir := t.TempDir()
+		path := writeConfigFile(t, dir, "app.json", stale)
+		c := newTestConfig(t, WithPrefix("load-inh-drop/"), WithConfigFile(path))
+		writeConfigFile(t, dir, "app.json", `{`)
+		assertConfigError(t, c.Reload(false), path)
+		if got := parentPrefix(c); got != "" {
+			t.Errorf("after a failed load parent = %q, want unresolved", got)
+		}
+		if got, _ := c.Get("key", nil); got != "a" {
+			t.Errorf("Get(key) = %v, want a via the still-live inherit value", got)
+		}
+	})
+}
