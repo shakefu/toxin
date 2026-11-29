@@ -136,8 +136,10 @@ func New(members ...string) (*Client, error) {
 }
 
 // NewWithOptions builds a Client from pre-resolved options without reading
-// the environment: not TOXIN_ETCD, TOXIN_AUTH or TOXIN_SSL_*, nor
-// ETCD_CLIENT_DEBUG for the client's logger. Members are split, trimmed and filtered as New does;
+// toxin's configuration from the environment: not TOXIN_ETCD, TOXIN_AUTH or
+// TOXIN_SSL_*, nor ETCD_CLIENT_DEBUG for the client's logger.
+// Process-level settings the gRPC transport and Go runtime read, such as
+// HTTPS_PROXY, NO_PROXY and GRPC_*, still apply. Members are split, trimmed and filtered as New does;
 // if none remain it returns a nil client and no error without loading TLS
 // material, processing authentication, or constructing an underlying
 // client. The underlying client always logs through opts.Logger (or
