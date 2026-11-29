@@ -101,7 +101,8 @@ content: |
   load without a supplied config; their keys are served from the settings
   cache with no load and, without etcd, no network I/O. Each file holds
   one JSON object, flattened into dot-notation keys like a supplied
-  config. Within one file, a member name repeated in one object, two
+  config; a JSON null sets its key to nil, which a lookup finds rather
+  than falling back to a default. Within one file, a member name repeated in one object, two
   entries that name the same canonical key — a dotted key and its nested
   spelling, or keys that differ only by case under case-insensitive mode —
   and a key that is also the dot-prefix of another key, naming a leaf and
@@ -113,8 +114,9 @@ content: |
   files resolves a not yet resolved inherit parent before reading the
   namespace: from the files' inherit key when they hold one, a non-string
   value disabling inheritance; or, when the files dropped it and the
-  cached value is still the file-supplied one, from the namespace alone,
-  a miss disabling inheritance. A stale file value never resolves the
+  cached value is still the file-supplied one, from the namespace alone —
+  from the cache file alone under fileCacheOnly, which never contacts
+  etcd — a miss disabling inheritance. A stale file value never resolves the
   parent, and a parent once resolved stays fixed.
   Config files are read-only to toxin: they are never written, a config
   file that is the file cache for the prefix is rejected, and their
@@ -125,7 +127,7 @@ content: |
   backing value on the next clearing reload. An explicit override of a
   config-file key is backing data and is persisted.
   An etcd watch event does not displace a config-file value, and a watched
-  directory delete keeps them. Clear is an explicit in-process action that
+  directory delete keeps them and their explicit overrides. Clear is an explicit in-process action that
   outranks the files: it empties their values too, also when the
   namespace is already empty or the delete removes nothing (an explicit
   override then stays), and etcd events apply to those keys again until

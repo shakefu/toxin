@@ -408,3 +408,36 @@ func TestWatchAppliesToConfigFileKeysAfterClearOfEmptyNamespace(t *testing.T) {
 		return got == "etcd"
 	})
 }
+
+// root@Sources and 20-api@Config.Watch: a watched directory delete keeps
+// an explicit override of a config-file key, which a later write-through
+// load does not revert to the file value.
+func TestWatchDirectoryDeleteKeepsExplicitSet(t *testing.T) {
+	raw := newRawClient(t)
+	_, _, _ = raw.Delete(t.Context(), "/watch-cf-dirset", true)
+	path := writeConfigFile(t, t.TempDir(), "app.json", `{"a": "file"}`)
+	t.Setenv("TOXIN_CONFIG", "")
+	c := newTestConfig(t, WithPrefix("watch-cf-dirset/"), WithWatch(true), WithAllowClear(true), WithConfigFile(path))
+	t.Cleanup(func() { _ = c.Close() })
+	ensureWatching(t, raw, c, "watch-cf-dirset/")
+
+	if err := c.Set("a", "set"); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	if _, _, err := raw.Delete(t.Context(), "/watch-cf-dirset", true); err != nil {
+		t.Fatalf("raw recursive delete: %v", err)
+	}
+	waitFor(t, 10*time.Second, "the directory delete to drop the probe", func() bool {
+		got, _ := c.Get("zzprobe", nil, CacheOnly(true))
+		return got == nil
+	})
+	if got, _ := c.Get("a", nil, CacheOnly(true)); got != "set" {
+		t.Errorf("after the directory delete a = %v, want the explicit set", got)
+	}
+	if _, err := c.Load(WithConfig(map[string]any{"z": 1}), CacheOnly(false)); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got, ok := rawGet(t, raw, "/watch-cf-dirset/a"); ok && etcd.DecodeValue(got) == "file" {
+		t.Error("write-through reverted the explicit set to the file value")
+	}
+}

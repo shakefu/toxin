@@ -182,14 +182,16 @@ func resolveParent(abs string) string {
 // file that holds the inherit key decides: a string resolves the parent,
 // any other value disables inheritance (rule 4). When the files no longer
 // hold it but the cached value is still the file-derived one, the inherit
-// key is read from the namespace alone, and a miss disables inheritance.
+// key is read from the namespace alone — from the cache file instead with
+// fileCacheOnly, which never contacts etcd — and a miss disables
+// inheritance.
 // Otherwise resolution is left to the usual lazy rule. An already-resolved
 // parent stays fixed.
 //
 // It returns an undo that withdraws the staged state should the load fail
 // before installing, or nil when nothing was staged; a failed namespace
 // read of the inherit key is returned before anything is staged.
-func (c *Config) stageInheritParent(files map[string]any) (func(), error) {
+func (c *Config) stageInheritParent(files map[string]any, fileCacheOnly bool) (func(), error) {
 	key := c.coerceKey(c.inheritKey)
 	v, found := files[key]
 	if !found {
@@ -201,7 +203,12 @@ func (c *Config) stageInheritParent(files map[string]any) (func(), error) {
 			return nil, nil
 		}
 		var err error
-		if v, found, err = c.etcdGet(key); err != nil {
+		if fileCacheOnly {
+			v, found, err = c.fileCacheValue(key)
+		} else {
+			v, found, err = c.etcdGet(key)
+		}
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -230,6 +237,20 @@ func (c *Config) stageInheritParent(files map[string]any) (func(), error) {
 			c.inherit = true
 		}
 	}, nil
+}
+
+// fileCacheValue reads one key from the cache file alone, reporting
+// whether it is present; with no file cache or no cache file it is absent.
+func (c *Config) fileCacheValue(key string) (any, bool, error) {
+	if c.fileCache == nil {
+		return nil, false, nil
+	}
+	m := map[string]any{}
+	if _, err := c.fileCache.Load(m); err != nil {
+		return nil, false, err
+	}
+	v, ok := m[key]
+	return v, ok, nil
 }
 
 // fileDerived reports whether a cached value still is the one a config
@@ -289,9 +310,9 @@ func (c *Config) pruneStaleFileValues(oldOverrides map[string]any, oldExplicit m
 func (c *Config) dropFileOverrides() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for k, v := range c.fileOverrides {
+	for k := range c.fileOverrides {
 		// An explicit override is not a config-file value: it stays.
-		if cur, ok := c.cache[k]; ok && c.fileDerived(k, cur) && reflect.DeepEqual(cur, v) {
+		if cur, ok := c.cache[k]; ok && c.fileDerived(k, cur) {
 			delete(c.cache, k)
 		}
 	}

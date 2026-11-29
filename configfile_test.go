@@ -734,3 +734,36 @@ func TestDropFileOverridesKeepsExplicitAndOtherKeys(t *testing.T) {
 		t.Error("overrides still active")
 	}
 }
+
+// root@Sources: a JSON null in a config file is a set key whose value is
+// nil, not an absent key.
+func TestConfigFileNullIsSetToNil(t *testing.T) {
+	clearConfigEnv(t)
+	path := writeConfigFile(t, t.TempDir(), "app.json", `{"a": null}`)
+	c, err := New(WithConfigFile(path))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	v, ok := c.cacheSnapshot()["a"]
+	if !ok || v != nil {
+		t.Errorf("cache a = %v (present %v), want nil and present", v, ok)
+	}
+	if got, err := c.GetStrict("a", CacheOnly(true)); err != nil || got != nil {
+		t.Errorf("GetStrict(a) = %v, %v; want nil found", got, err)
+	}
+	if got, _ := c.Get("a", "default", CacheOnly(true)); got != nil {
+		t.Errorf("Get(a, default) = %v, want the file's nil over the default", got)
+	}
+}
+
+// root@Sources: non-ASCII keys that differ only by case collide inside
+// one file under case-insensitive mode.
+func TestConfigFileUnicodeCaseFoldCollisionFails(t *testing.T) {
+	clearConfigEnv(t)
+	path := writeConfigFile(t, t.TempDir(), "app.json", `{"Größe": {"Ä": 1}, "größe": {"ä": 2}}`)
+	_, err := New(WithConfigFile(path))
+	assertConfigError(t, err, path)
+	if err == nil || !strings.HasSuffix(err.Error(), `duplicate key "größe.ä"`) {
+		t.Errorf("error = %v, want duplicate key \"größe.ä\"", err)
+	}
+}

@@ -60,8 +60,10 @@ the file cache standing in for it, then the config files in order, then
 explicit writes (`Set`, `Load` with a supplied map) made after the last
 load. The caller's default answers only when no source has the key. A
 `Set` on a config-file key, even to the file's own value, survives later
-loads with a supplied map, write-through included, until a load re-reads
-the files.
+merging loads with a supplied map, write-through included, until a load
+re-reads the files. It does not survive a clearing load
+(`Merge(false)` or `Reload(true)`): there the config-file keys are active
+again.
 
 Files are read at construction, so a missing or malformed file fails
 `New` with `Could not read toxin config: <cause>`. So does a file that

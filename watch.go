@@ -79,16 +79,27 @@ func (c *Config) dropWatched(key string) {
 }
 
 // emptyCacheKeepingFiles empties the cache, then restores the active
-// config-file values, which no etcd delete removes.
+// config-file values and the explicit overrides of them, which no etcd
+// delete removes.
 func (c *Config) emptyCacheKeepingFiles() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	explicit := make(map[string]any, len(c.explicitKeys))
+	for k := range c.explicitKeys {
+		if v, ok := c.cache[k]; ok {
+			explicit[k] = v
+		}
+	}
 	c.cache = make(map[string]any, len(c.fileOverrides))
 	for k, v := range c.fileOverrides {
 		c.cache[k] = v
 	}
+	// An explicit override outranks the files and stays, as it does over
+	// any other watch event.
+	for k, v := range explicit {
+		c.cache[k] = v
+	}
 	c.staleFileValues = nil
-	c.explicitKeys = nil
 }
 
 // Close stops the config's watcher without closing the cluster connection
