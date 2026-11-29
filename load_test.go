@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/shakefu/toxin/internal/etcd"
 	"github.com/shakefu/toxin/internal/testutil"
@@ -754,6 +755,9 @@ func TestLoadDroppedConfigFileSecretNeverSaved(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	if err := c.Set("keep", "me"); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
 	writeConfigFile(t, dir, "app.json", `{}`)
 	if _, err := c.Load(); err != nil {
 		t.Fatalf("Load: %v", err)
@@ -773,6 +777,9 @@ func TestLoadDroppedConfigFileSecretNeverSaved(t *testing.T) {
 	}
 	if strings.Contains(string(data), "s3cr3t") {
 		t.Errorf("cache file holds the dropped secret: %s", data)
+	}
+	if !strings.Contains(string(data), `"keep":"me"`) {
+		t.Errorf("cache file = %s, want the backing keep=me saved", data)
 	}
 }
 
@@ -951,4 +958,64 @@ func TestLoadDroppedInheritKeyIgnoresStaleFileValue(t *testing.T) {
 			t.Errorf("Get(key) = %v, want a via the still-live inherit value", got)
 		}
 	})
+}
+
+// root@Sources: Load(FileCacheOnly(true)) never contacts etcd, also when
+// the files dropped the inherit key: the cache file's inherit key decides.
+func TestLoadFileCacheOnlyDroppedInheritStaysOffline(t *testing.T) {
+	clearConfigEnv(t)
+	cacheDir, dir := t.TempDir(), t.TempDir()
+	seed := NewFileCache("load-fco-inh/", cacheDir)
+	if err := seed.Save(map[string]any{"config.inherit": "cache-parent/", "x": "cache"}); err != nil {
+		t.Fatalf("seeding the cache file: %v", err)
+	}
+	path := writeConfigFile(t, dir, "app.json", `{"config": {"inherit": "file-parent/"}}`)
+	// Nothing listens here: any etcd contact would fail or hang.
+	c, err := New(WithPrefix("load-fco-inh/"), WithHosts("127.0.0.1:1"), WithFileCache(cacheDir), WithConfigFile(path))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	writeConfigFile(t, dir, "app.json", `{}`)
+
+	done := make(chan error, 1)
+	go func() { _, err := c.Load(FileCacheOnly(true)); done <- err }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Load(FileCacheOnly): %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Load(FileCacheOnly) blocked, so it contacted etcd")
+	}
+	if got := parentPrefix(c); got != "cache-parent/" {
+		t.Errorf("parent = %q, want cache-parent/ from the cache file", got)
+	}
+	if got := getCached(t, c, "x"); got != "cache" {
+		t.Errorf("x = %v, want cache", got)
+	}
+}
+
+// root@Sources: a Set on a key the file later drops is backing data: a
+// re-reading load keeps it live and saves it to the cache file.
+func TestLoadSetOnDroppedFileKeyPersists(t *testing.T) {
+	clearConfigEnv(t)
+	dir := t.TempDir()
+	path := writeConfigFile(t, dir, "app.json", `{"a": "file"}`)
+	c, err := New(WithPrefix("load-cf-setdrop/"), WithFileCache(t.TempDir()), WithConfigFile(path))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := c.Set("a", "set"); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	writeConfigFile(t, dir, "app.json", `{}`)
+	if _, err := c.Load(); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := getCached(t, c, "a"); got != "set" {
+		t.Errorf("a = %v, want the Set value", got)
+	}
+	if saved := readCacheFile(t, c.fileCache); saved["a"] != "set" {
+		t.Errorf("cache file = %v, want a=set persisted", saved)
+	}
 }

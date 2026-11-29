@@ -67,7 +67,7 @@ func (c *Config) load(o callConfig, clear bool) (map[string]any, error) {
 		// now, not the value cached at construction; it is withdrawn if a
 		// source read fails before the load installs.
 		if o.allowInherited && c.cacheOn {
-			undo, err := c.stageInheritParent(files)
+			undo, err := c.stageInheritParent(files, o.fileCacheOnly)
 			if err != nil {
 				return nil, err
 			}
