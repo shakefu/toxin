@@ -92,9 +92,18 @@ func assertFastFail(t *testing.T, c *Client, want error) {
 	if n.Load() != 0 {
 		t.Errorf("call body ran %d times inside the cooldown, want 0", n.Load())
 	}
-	if err != want {
-		t.Errorf("fast failure = %v, want the remembered error %v", err, want)
+	if !isFastFail(err, want) {
+		t.Errorf("fast failure = %#v, want the remembered error %v marked skipped", err, want)
 	}
+}
+
+// isFastFail reports whether err is a skipped call carrying the remembered
+// error want: it matches ErrCircuitOpen, unwraps to want, and keeps want's
+// message.
+func isFastFail(err, want error) bool {
+	var e *Error
+	return Skipped(err) && errors.Is(err, ErrCircuitOpen) &&
+		errors.As(err, &e) && error(e) == want && err.Error() == want.Error()
 }
 
 // etcd.Client INVARIANT: a call that times out trips the breaker after the
@@ -249,7 +258,7 @@ func TestBreakerHalfOpenProbeIsSingleAttempt(t *testing.T) {
 		t.Errorf("%d concurrent calls ran during the probe, want 0", concurrentRuns.Load())
 	}
 	for err := range errs {
-		if err != want {
+		if !isFastFail(err, want) {
 			t.Errorf("concurrent call during the probe = %v, want the fast failure %v", err, want)
 		}
 	}
@@ -391,7 +400,7 @@ func TestBreakerReadyCheckCannotEraseConcurrentTrip(t *testing.T) {
 	if n.Load() != 0 {
 		t.Errorf("call body ran %d times after a concurrent trip, want 0", n.Load())
 	}
-	if err != fresh {
+	if !isFastFail(err, fresh) {
 		t.Errorf("call = %v, want the fast failure %v from the concurrent trip", err, fresh)
 	}
 	if got := mustTripped(t, c); got != fresh {
@@ -484,5 +493,65 @@ func TestConnReadyConnectsIdleConnection(t *testing.T) {
 			t.Fatalf("connection still %s after readiness checks, want it connected", conn.GetState())
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// 10-etcd3@etcd.Client::INVARIANT: a failed call that reaches for the
+// cluster is not marked skipped; only calls the breaker refuses are.
+func TestBreakerOnlyMarksRefusedCallsSkipped(t *testing.T) {
+	c, _, _ := breakerClient(t)
+	first := tripWith(t, c, context.DeadlineExceeded)
+	if Skipped(first) || errors.Is(first, ErrCircuitOpen) {
+		t.Errorf("tripping failure %v is marked skipped, want a real failure", first)
+	}
+	fn, _ := succeeding()
+	skipped := c.call(context.Background(), fn)
+	if !Skipped(skipped) {
+		t.Fatalf("call inside the cooldown = %#v, want it marked skipped", skipped)
+	}
+	var e *Error
+	if !errors.As(skipped, &e) || error(e) != first {
+		t.Errorf("skipped call unwraps to %v, want the remembered error %v", e, first)
+	}
+	if IsNotFound(skipped) {
+		t.Error("skipped call reports not-found")
+	}
+	if Skipped(nil) || Skipped(notFound("/k")) {
+		t.Error("Skipped reports true for a nil or not-found error")
+	}
+}
+
+// 10-etcd3@etcd.Client::INVARIANT: a connection that drops and recovers
+// between calls is not observed. The breaker stays open for the cooldown,
+// then a single-attempt probe succeeds and restores the full budget.
+func TestBreakerReadyFlipBetweenCallsIsBoundedByCooldown(t *testing.T) {
+	c, clock, ready := breakerClient(t)
+	ready.Store(true)
+	fn, _ := failing(context.DeadlineExceeded)
+	want := c.call(context.Background(), fn)
+
+	// Ready -> TransientFailure -> Ready entirely between calls: admit
+	// only ever sees Ready, which it does not trust after the trip.
+	ready.Store(false)
+	ready.Store(true)
+	assertFastFail(t, c, want)
+	clock.advance(failCooldown - time.Nanosecond)
+	assertFastFail(t, c, want)
+
+	clock.advance(time.Nanosecond)
+	probe, probeRuns := succeeding()
+	if err := c.call(context.Background(), probe); err != nil {
+		t.Fatalf("probe after the cooldown = %v, want success", err)
+	}
+	if probeRuns.Load() != 1 {
+		t.Errorf("probe ran %d attempts, want 1", probeRuns.Load())
+	}
+	if tripped, probing := c.breaker.state(); tripped || probing {
+		t.Errorf("after the probe tripped=%v probing=%v, want both false", tripped, probing)
+	}
+	full, fullRuns := failing(context.DeadlineExceeded)
+	_ = c.call(context.Background(), full)
+	if fullRuns.Load() != maxAttempts {
+		t.Errorf("call after recovery ran %d attempts, want the full %d", fullRuns.Load(), maxAttempts)
 	}
 }
