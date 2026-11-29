@@ -8,16 +8,15 @@ import (
 	"strings"
 )
 
-// loadTLS loads the TLS credentials named by caPaths (TOXIN_SSL_CA),
-// certPath (TOXIN_SSL_CERT) and keyPath (TOXIN_SSL_KEY); it never reads
-// the environment itself. An empty path contributes nothing; when none is
-// given no TLS material is configured and the call returns a nil config.
-// caPaths may name several comma-separated certificate files, in which
-// case their contents are concatenated with newlines into one CA pool. A
-// client certificate needs both certPath and keyPath; an incomplete pair is
-// ignored with a warning, as pyconfig did.
+// loadTLS reads the TLS material named by the paths. Every nonblank CA
+// path must contribute at least one PEM certificate, so one valid CA never
+// masks another bad one. A named client certificate or key must be
+// readable and non-empty. When exactly one of the pair is named, loadTLS
+// logs one warning and configures no client certificate; that lone file
+// does not count as TLS material, so it never flips the default scheme to
+// https. configured reports whether any TLS material was loaded.
 func loadTLS(caPaths, certPath, keyPath string) (cfg *tls.Config, configured bool, err error) {
-	var cas []string
+	var pool *x509.CertPool
 	for _, path := range strings.Split(caPaths, ",") {
 		if path = strings.TrimSpace(path); path == "" {
 			continue
@@ -26,44 +25,53 @@ func loadTLS(caPaths, certPath, keyPath string) (cfg *tls.Config, configured boo
 		if err != nil {
 			return nil, false, fmt.Errorf("reading CA certificate %q: %w", path, err)
 		}
-		cas = append(cas, string(b))
-	}
-	certPEM, keyPEM := "", ""
-	if certPath != "" {
-		b, err := os.ReadFile(certPath)
-		if err != nil {
-			return nil, false, fmt.Errorf("reading client certificate %q: %w", certPath, err)
+		if !x509.NewCertPool().AppendCertsFromPEM(b) {
+			return nil, false, fmt.Errorf("CA certificate %q holds no PEM certificates", path)
 		}
-		certPEM = string(b)
-	}
-	if keyPath != "" {
-		b, err := os.ReadFile(keyPath)
-		if err != nil {
-			return nil, false, fmt.Errorf("reading client key %q: %w", keyPath, err)
+		if pool == nil {
+			pool = x509.NewCertPool()
 		}
-		keyPEM = string(b)
+		pool.AppendCertsFromPEM(b)
+	}
+	certPEM, err := readNamedFile("client certificate", certPath)
+	if err != nil {
+		return nil, false, err
+	}
+	keyPEM, err := readNamedFile("client key", keyPath)
+	if err != nil {
+		return nil, false, err
 	}
 
-	if len(cas) == 0 && certPEM == "" && keyPEM == "" {
-		return nil, false, nil
-	}
-	cfg = &tls.Config{}
-	if len(cas) > 0 {
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM([]byte(strings.Join(cas, "\n"))) {
-			return nil, false, fmt.Errorf("CA certificates %q hold no PEM certificates", caPaths)
-		}
-		cfg.RootCAs = pool
-	}
+	var certs []tls.Certificate
 	switch {
-	case certPEM != "" && keyPEM != "":
-		pair, err := tls.X509KeyPair([]byte(certPEM), []byte(keyPEM))
+	case certPEM != nil && keyPEM != nil:
+		pair, err := tls.X509KeyPair(certPEM, keyPEM)
 		if err != nil {
 			return nil, false, fmt.Errorf("loading client certificate %q and key %q: %w", certPath, keyPath, err)
 		}
-		cfg.Certificates = []tls.Certificate{pair}
-	case certPEM != "" || keyPEM != "":
+		certs = []tls.Certificate{pair}
+	case certPEM != nil || keyPEM != nil:
 		warningLogger.Printf("warning: client certificate %q and key %q must both be set; ignoring the incomplete pair", certPath, keyPath)
 	}
-	return cfg, true, nil
+
+	if pool == nil && certs == nil {
+		return nil, false, nil
+	}
+	return &tls.Config{RootCAs: pool, Certificates: certs}, true, nil
+}
+
+// readNamedFile reads path, returning nil when path is empty and an error
+// naming the path when it cannot be read or is empty.
+func readNamedFile(what, path string) ([]byte, error) {
+	if path == "" {
+		return nil, nil
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("reading %s %q: %w", what, path, err)
+	}
+	if len(b) == 0 {
+		return nil, fmt.Errorf("%s %q is empty", what, path)
+	}
+	return b, nil
 }

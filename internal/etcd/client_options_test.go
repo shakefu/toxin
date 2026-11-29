@@ -112,6 +112,68 @@ func TestNewWithOptionsUsesSuppliedAuthAndTLS(t *testing.T) {
 		strings.Contains(got, "TOXIN_") {
 		t.Errorf("incomplete pair warning = %q, want a generic message naming %q", got, ca)
 	}
+	if n := strings.Count(warnings.String(), "\n"); n != 1 {
+		t.Errorf("incomplete pair logged %d warnings, want exactly one", n)
+	}
+	// A lone certificate is not TLS material: no client certificate, and
+	// the default scheme stays http.
+	if c3.tls != nil {
+		t.Errorf("lone client certificate configured TLS %+v, want none", c3.tls)
+	}
+	if got := c3.Endpoints(); !reflect.DeepEqual(got, []string{"http://127.0.0.1:2379"}) {
+		t.Errorf("endpoints = %v, want the http default despite the lone certificate", got)
+	}
+}
+
+// etcd.Client ERROR: every CA path must contribute a PEM certificate, a
+// named client certificate or key must be readable and non-empty, and a
+// mismatched pair is rejected; each error names the offending path.
+func TestNewWithOptionsRejectsBadTLSFiles(t *testing.T) {
+	clearEtcdEnv(t)
+	captureWarnings(t)
+	dir := t.TempDir()
+	ca, _ := writeTestCert(t, filepath.Join(dir, "ca"))
+	cert, key := writeTestCert(t, filepath.Join(dir, "client"))
+	_, otherKey := writeTestCert(t, filepath.Join(dir, "other"))
+	junk := filepath.Join(dir, "junk.pem")
+	empty := filepath.Join(dir, "empty.pem")
+	if err := os.WriteFile(junk, []byte("not a certificate\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(dir, "missing.pem")
+
+	for _, tc := range []struct {
+		name  string
+		opts  Options
+		wants []string
+	}{
+		{"valid CA does not mask a bad one", Options{SSLCA: ca + "," + junk}, []string{junk}},
+		{"bad CA before a valid one", Options{SSLCA: junk + "," + ca}, []string{junk}},
+		{"empty CA", Options{SSLCA: empty}, []string{empty}},
+		{"unreadable certificate", Options{SSLCert: missing, SSLKey: key}, []string{missing}},
+		{"empty certificate", Options{SSLCert: empty, SSLKey: key}, []string{empty}},
+		{"unreadable key", Options{SSLCert: cert, SSLKey: missing}, []string{missing}},
+		{"empty key", Options{SSLCert: cert, SSLKey: empty}, []string{empty}},
+		{"lone empty key", Options{SSLKey: empty}, []string{empty}},
+		{"mismatched pair", Options{SSLCert: cert, SSLKey: otherKey}, []string{cert, otherKey}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.opts.Members = []string{"127.0.0.1:2379"}
+			c, err := NewWithOptions(tc.opts)
+			if err == nil {
+				c.Close()
+				t.Fatalf("NewWithOptions(%+v) = no error, want a TLS load failure", tc.opts)
+			}
+			for _, want := range tc.wants {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not name %q", err, want)
+				}
+			}
+		})
+	}
 }
 
 // etcd.Client RETURN: the underlying etcd client's diagnostics go through
