@@ -471,6 +471,30 @@ func TestBreakerClearsWhenClusterAnswers(t *testing.T) {
 	}
 }
 
+// 10-etcd3@etcd.Client::INVARIANT: a call the cluster answers closes a
+// tripped breaker even when the caller's context ended as the answer
+// arrived.
+func TestBreakerClearsWhenClusterAnswersAfterCallerCancelled(t *testing.T) {
+	c, clock, _ := breakerClient(t)
+	tripWith(t, c, context.DeadlineExceeded)
+	clock.advance(failCooldown)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	fn := func(context.Context) error {
+		cancel()
+		return status.Error(codes.PermissionDenied, "denied")
+	}
+	if err := c.call(ctx, fn); err == nil {
+		t.Fatal("probe returned nil")
+	}
+	if ctx.Err() == nil {
+		t.Fatal("caller context still live, want it cancelled")
+	}
+	if tripped, probing := c.breaker.state(); tripped || probing {
+		t.Errorf("after an answered probe whose caller cancelled tripped=%v probing=%v, want closed", tripped, probing)
+	}
+}
+
 // connReady reports a client with no connection as not ready.
 func TestConnReadyWithoutConnection(t *testing.T) {
 	if (&Client{}).connReady() {
