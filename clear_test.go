@@ -102,7 +102,10 @@ func TestClearCacheOnlyEmptiesCacheWithoutEtcd(t *testing.T) {
 }
 
 // 20-api@Config.Clear::SIDE-EFFECT: cacheOnly empties the cache without requiring allowClear or contacting etcd.
+// 20-api@Config.Clear::SIDE-EFFECT: with allowClear off, cacheOnly unset and
+// etcd configured, Clear leaves the cache and the prefix namespace untouched.
 func TestClearCacheOnlyWithoutAllowClearPreservesEtcd(t *testing.T) {
+	raw := newRawClient(t)
 	c := newTestConfig(t, WithPrefix("clear-cacheonly-noallow/"), WithAllowClear(false))
 	if err := c.Set("app.key", "stored"); err != nil {
 		t.Fatalf("Set: %v", err)
@@ -114,17 +117,24 @@ func TestClearCacheOnlyWithoutAllowClearPreservesEtcd(t *testing.T) {
 	if err != nil || got != nil {
 		t.Errorf("cache after Clear(cacheOnly) = %v, want empty (err %v)", got, err)
 	}
-	if got, err := c.Get("app.key", nil); err != nil || got != "stored" {
+	if v, ok := rawGet(t, raw, "/clear-cacheonly-noallow/app.key"); !ok || v != "stored" {
+		t.Errorf("raw etcd after Clear(cacheOnly) = %q, %v; want stored", v, ok)
+	}
+	// Reading through etcd repopulates the cache for the guarded-Clear check.
+	if got, err := c.Get("app.key", nil, Cached(false)); err != nil || got != "stored" {
 		t.Errorf("etcd value after Clear(cacheOnly) = %v, %v; want stored", got, err)
 	}
 	if err := c.Clear(); err == nil || err.Error() != "clear() is not allowed on this instance" {
 		t.Errorf("Clear() error = %v, want allowClear guard", err)
 	}
-	if got, err := c.Get("app.key", nil); err != nil || got != "stored" {
-		t.Errorf("etcd value after guarded Clear() = %v, %v; want stored", got, err)
-	}
 	if got, err := c.Get("app.key", nil, CacheOnly(true)); err != nil || got != "stored" {
 		t.Errorf("cache after guarded Clear() = %v, %v; want stored", got, err)
+	}
+	if got, err := c.Get("app.key", nil, Cached(false), CacheResult(false)); err != nil || got != "stored" {
+		t.Errorf("etcd value after guarded Clear() = %v, %v; want stored", got, err)
+	}
+	if v, ok := rawGet(t, raw, "/clear-cacheonly-noallow/app.key"); !ok || v != "stored" {
+		t.Errorf("raw etcd after guarded Clear() = %q, %v; want stored", v, ok)
 	}
 }
 
