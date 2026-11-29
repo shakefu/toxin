@@ -45,6 +45,9 @@ func (c *Config) Clear(opts ...CallOption) error {
 	}
 	if count > 0 {
 		c.emptyCache()
+	} else {
+		// Nothing was deleted; Clear still outranks the config files.
+		c.dropFileOverrides()
 	}
 	return nil
 }

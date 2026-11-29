@@ -15,8 +15,17 @@ import (
 // Every path validates JSON encodability first. WithTTL grants an etcd key a
 // lease that expires it that many seconds after the write; it has no effect
 // without etcd.
+// Set writes a setting to etcd when configured and to the cache. It is an
+// explicit in-process write: on a key a config file supplies, it is
+// recorded as an explicit override that later loads without a re-read keep,
+// even when it writes the value the file holds.
 func (c *Config) Set(key string, value any, opts ...CallOption) error {
-	o := setDefaults(opts)
+	return c.set(key, value, setDefaults(opts), true)
+}
+
+// set performs Set; explicit records the write as an explicit override of
+// a config-file key. A load's own write-through is not explicit.
+func (c *Config) set(key string, value any, o callConfig, explicit bool) error {
 	k := c.coerceKey(key)
 
 	encoded, err := etcd.EncodeValue(value)
@@ -26,7 +35,7 @@ func (c *Config) Set(key string, value any, opts ...CallOption) error {
 
 	if o.cacheOnly || c.client == nil {
 		if c.cacheOn {
-			c.storeCached(k, value)
+			c.storeSet(k, value, explicit)
 		}
 		return nil
 	}
@@ -35,7 +44,7 @@ func (c *Config) Set(key string, value any, opts ...CallOption) error {
 		return err
 	}
 	if c.cacheOn {
-		c.storeCached(k, value)
+		c.storeSet(k, value, explicit)
 	}
 	return nil
 }

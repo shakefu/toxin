@@ -90,7 +90,12 @@ content: |
      programmatically, then those named by TOXIN_CONFIG; a later file wins
      over an earlier one per key.
   4. Explicit in-process writes made after the last load: Set, and Load
-     with a supplied config.
+     with a supplied config. An explicit write on a config-file key is
+     an explicit override, also when it writes the value the file holds;
+     a load with a supplied config, write-through included, keeps it
+     unless the supplied config sets that key, and a load that re-reads
+     the files, a clearing load, or Clear ends it. A read that bypasses
+     the cache is not an explicit write.
 
   Config files are read and parsed at construction and again on every
   load without a supplied config; their keys are served from the settings
@@ -103,22 +108,28 @@ content: |
   a branch at once, each fail the read with a duplicate-key error; across
   files the later file still wins. All files are read before the
   cache is touched, so a file that cannot be read fails the load and
-  leaves the live settings intact. A load that re-reads the files resolves
-  a not yet resolved inherit parent from their inherit key before reading
-  the namespace; a parent once resolved stays fixed.
+  leaves the live settings intact, the inherit value included, so a later
+  lazy resolution still uses the live value. A load that re-reads the
+  files resolves a not yet resolved inherit parent before reading the
+  namespace: from the files' inherit key when they hold one, a non-string
+  value disabling inheritance; or, when the files dropped it and the
+  cached value is still the file-supplied one, from the namespace alone,
+  a miss disabling inheritance. A stale file value never resolves the
+  parent, and a parent once resolved stays fixed.
   Config files are read-only to toxin: they are never written, a config
   file that is the file cache for the prefix is rejected, and their
   values reach etcd only through a load that explicitly writes through.
   The file cache persists the backing settings alone, never a value a
   config file supplies or supplied on an earlier read and still live
   after a merging load, so a key dropped from a file falls back to the
-  backing value on the next clearing reload. An explicit Set that
-  replaced a config-file value is backing data and is persisted.
+  backing value on the next clearing reload. An explicit override of a
+  config-file key is backing data and is persisted.
   An etcd watch event does not displace a config-file value, and a watched
   directory delete keeps them. Clear is an explicit in-process action that
   outranks the files: it empties their values too, also when the
-  namespace is already empty, and etcd events apply to those keys again
-  until the next load re-reads the files.
+  namespace is already empty or the delete removes nothing (an explicit
+  override then stays), and etcd events apply to those keys again until
+  the next load re-reads the files.
   Because they are served through the settings cache, a configuration
   with caching disabled, or a read that bypasses the cache, does not
   consult them; with etcd, such a bypassing read that caches its result

@@ -67,12 +67,17 @@ func (c *Config) load(o callConfig, clear bool) (map[string]any, error) {
 		// now, not the value cached at construction; it is withdrawn if a
 		// source read fails before the load installs.
 		if o.allowInherited && c.cacheOn {
-			staged := c.stageInheritParent(files)
-			defer func() {
-				if !installed {
-					c.unstageInheritParent(staged)
-				}
-			}()
+			undo, err := c.stageInheritParent(files)
+			if err != nil {
+				return nil, err
+			}
+			if undo != nil {
+				defer func() {
+					if !installed {
+						undo()
+					}
+				}()
+			}
 		}
 	}
 
@@ -124,7 +129,8 @@ func (c *Config) load(o callConfig, clear bool) (map[string]any, error) {
 	if !o.cacheOnly && c.client != nil {
 		// Config-file values reach etcd only on an explicit write-through
 		// load. A re-read file wins over the loaded namespace, as it does in
-		// the cache; a supplied config wins over the active file values.
+		// the cache; a supplied config wins over the active file values, and
+		// an explicit override keeps its value rather than the file's.
 		written := map[string]any{}
 		if reread {
 			for k, v := range flat {
@@ -142,7 +148,7 @@ func (c *Config) load(o callConfig, clear bool) (map[string]any, error) {
 			}
 		}
 		for k, v := range written {
-			if err := c.Set(k, v); err != nil {
+			if err := c.set(k, v, callConfig{}, false); err != nil {
 				return nil, err
 			}
 		}
@@ -183,6 +189,8 @@ func (c *Config) install(clear, fillAbsent bool, loaded map[string]any, reread b
 				c.cache[k] = v
 			}
 		}
+		// Clearing wipes explicit writes along with everything else.
+		c.explicitKeys = nil
 	}
 	backing := make(map[string]any, len(c.cache)+len(loaded))
 	for k, v := range c.cache {
@@ -200,17 +208,26 @@ func (c *Config) install(clear, fillAbsent bool, loaded map[string]any, reread b
 			}
 		} else {
 			backing[k] = v
+			// A supplied config is an explicit write over a file key.
+			if !reread && c.isFileOverride(k) {
+				c.markExplicit(k)
+			}
 		}
 		c.cache[k] = v
 	}
-	oldOverrides := c.fileOverrides
+	oldOverrides, oldExplicit := c.fileOverrides, c.explicitKeys
 	if reread {
 		for k, v := range files {
 			c.cache[k] = v
 		}
 		c.fileOverrides = files
 	}
-	c.pruneStaleFileValues(oldOverrides, reread)
+	c.pruneStaleFileValues(oldOverrides, oldExplicit, reread)
+	if reread {
+		// The re-read files are the new baseline: earlier explicit
+		// overrides give way to them.
+		c.explicitKeys = nil
+	}
 	return backing
 }
 

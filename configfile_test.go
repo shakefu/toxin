@@ -701,3 +701,36 @@ func TestConfigFileLeafAndBranchCollisionFails(t *testing.T) {
 		})
 	}
 }
+
+// root@Sources: dropping the config-file overrides, as Clear does when it
+// deletes nothing, removes the file values only; explicit overrides and
+// other keys stay. Clear's count==0-without-error branch is unreachable
+// against real etcd (a delete of nothing reports not-found), so the helper
+// is exercised directly.
+func TestDropFileOverridesKeepsExplicitAndOtherKeys(t *testing.T) {
+	clearConfigEnv(t)
+	path := writeConfigFile(t, t.TempDir(), "app.json", `{"a": "file", "b": "file"}`)
+	c, err := New(WithConfigFile(path))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := c.Set("b", "file"); err != nil {
+		t.Fatalf("Set(b): %v", err)
+	}
+	if err := c.Set("x", "other"); err != nil {
+		t.Fatalf("Set(x): %v", err)
+	}
+	c.dropFileOverrides()
+	if got := getCached(t, c, "a"); got != nil {
+		t.Errorf("a = %v, want the file value dropped", got)
+	}
+	if got := getCached(t, c, "b"); got != "file" {
+		t.Errorf("b = %v, want the explicit set kept", got)
+	}
+	if got := getCached(t, c, "x"); got != "other" {
+		t.Errorf("x = %v, want other", got)
+	}
+	if len(c.fileOverridesSnapshot()) != 0 {
+		t.Error("overrides still active")
+	}
+}

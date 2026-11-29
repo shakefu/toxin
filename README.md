@@ -58,7 +58,10 @@ port, err := config.Get("http.port", 8080) // served at once, no Load needed
 Precedence, lowest first: the inherited chain, then the etcd namespace or
 the file cache standing in for it, then the config files in order, then
 explicit writes (`Set`, `Load` with a supplied map) made after the last
-load. The caller's default answers only when no source has the key.
+load. The caller's default answers only when no source has the key. A
+`Set` on a config-file key, even to the file's own value, survives later
+loads with a supplied map, write-through included, until a load re-reads
+the files.
 
 Files are read at construction, so a missing or malformed file fails
 `New` with `Could not read toxin config: <cause>`. So does a file that

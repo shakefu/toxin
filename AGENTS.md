@@ -24,6 +24,8 @@ references live in the sibling repos `../pyconfig` and `../jetconfig`.
   `Config.fileOverrides` (under `Config.mu`) keeps watch events from
   displacing their values. The file cache saves only the backing
   settings `install` returns, never config-file-only keys.
+  `Config.explicitKeys` records explicit `Set`s on file keys (`set.go`);
+  a load's own write-through uses the unexported `set`, never `Set`.
 - `cmd/toxin` — the binary's `main`; version is set at link time.
 - `internal/etcd` — the etcd v3 client layer behind `10-etcd3`. `New`
   reads `TOXIN_ETCD`/`TOXIN_AUTH`/`TOXIN_SSL_*`; `NewWithOptions` takes
