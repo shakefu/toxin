@@ -689,3 +689,62 @@ func TestSkippedInheritReadDoesNotDisableInheritance(t *testing.T) {
 		t.Errorf("Dump after recovery = %v, %v; want the inherited value", dump, err)
 	}
 }
+
+// 20-api@Inheritance rule 4 / 10-etcd3@etcd.Client::INVARIANT: a Dump
+// inside the breaker's cooldown skips its inherit-key read and its own
+// subtree read, failing with the skipped error rather than a partial
+// dump; once the cluster recovers, Dump alone on the same Config resolves
+// the parent and returns the inherited values.
+func TestDumpDuringCooldownThenRecoversInheritance(t *testing.T) {
+	setupInherit(t, "dump-skip-inh/")
+	rawPut(t, newRawClient(t), "/dump-skip-inh/own.key", "from-child")
+	proxy := newStallProxy(t, testutil.Etcd(t))
+	clearToxinEnv(t)
+	c, err := New(WithHosts(proxy.addr()), WithPrefix("dump-skip-inh/"))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+
+	// Warm the connection so it is ready when the cluster hangs.
+	if _, err := c.Get("app.warm", nil, Cached(false), AllowInherited(false)); err != nil {
+		t.Fatalf("warm-up Get: %v", err)
+	}
+	if inherit, parent := c.parentState(); !inherit || parent != nil {
+		t.Fatalf("before the stall inherit=%v parent=%v, want enabled and unresolved", inherit, parent)
+	}
+
+	// The cluster hangs: an uncached read waits out its retries and trips
+	// the breaker without touching inheritance.
+	proxy.setPaused(true)
+	if _, err := c.Get("app.trip", "d", Cached(false), AllowInherited(false)); err == nil || etcd.Skipped(err) {
+		t.Fatalf("stalled Get = %v, want a real deadline failure", err)
+	}
+
+	// Inside the cooldown both of Dump's reads are skipped: no partial
+	// dump, no inherited values, and inheritance stays enabled.
+	dump, err := c.Dump()
+	if !etcd.Skipped(err) {
+		t.Fatalf("Dump inside the cooldown error = %v, want the skipped error", err)
+	}
+	if _, ok := dump["shared.key"]; ok {
+		t.Errorf("Dump inside the cooldown = %v, want no inherited values", dump)
+	}
+	if inherit, parent := c.parentState(); !inherit || parent != nil {
+		t.Fatalf("after a skipped Dump inherit=%v parent=%v, want enabled and unresolved", inherit, parent)
+	}
+
+	// The cluster recovers; after the cooldown Dump alone resolves the
+	// parent on the same Config.
+	proxy.setPaused(false)
+	waitFor(t, 15*time.Second, "inherited values in Dump after recovery", func() bool {
+		dump, err = c.Dump()
+		return err == nil && dump["shared.key"] == "from-base"
+	})
+	if dump["own.key"] != "from-child" {
+		t.Errorf("Dump after recovery = %v, want the child's own values too", dump)
+	}
+	if inherit, parent := c.parentState(); !inherit || parent == nil {
+		t.Errorf("after recovery inherit=%v parent=%v, want the parent resolved", inherit, parent)
+	}
+}
