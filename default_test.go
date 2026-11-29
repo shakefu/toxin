@@ -75,7 +75,7 @@ func TestDefaultSharedInstanceAndPackageShortcuts(t *testing.T) {
 		}
 	})
 
-	t.Run("package Clear honors the clear guard on the shared instance", func(t *testing.T) {
+	t.Run("package Clear guards etcd and empties the cache with cacheOnly", func(t *testing.T) {
 		err := Clear()
 		if err == nil {
 			t.Fatal("package Clear allowed the default instance, want the guard error")

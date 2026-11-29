@@ -248,6 +248,8 @@ SIDE-EFFECT:
     MUST: 'empty the cache'
   - WHEN: 'cacheOnly is unset and etcd is not configured'
     MUST: 'empty the cache without error and without requiring allowClear'
+  - WHEN: 'the allowClear option is off, cacheOnly is unset, and etcd is configured'
+    MUST: 'leave the cache and the prefix namespace untouched'
 ---
 spec: Config.Watch
 INPUT:

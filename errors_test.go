@@ -197,6 +197,9 @@ func TestDumpNotFoundRendersKeyNotFound(t *testing.T) {
 // configured, Clear returns the guard error; Clear(CacheOnly(true)) succeeds.
 func TestClearNotAllowedWithoutAllowClear(t *testing.T) {
 	c := newTestConfig(t, WithPrefix("err-noclear/"), WithAllowClear(false))
+	if err := c.Set("app.key", "kept"); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
 
 	err := c.Clear()
 	if err == nil {
@@ -204,6 +207,12 @@ func TestClearNotAllowedWithoutAllowClear(t *testing.T) {
 	}
 	if err.Error() != "clear() is not allowed on this instance" {
 		t.Errorf("error = %q, want %q", err.Error(), "clear() is not allowed on this instance")
+	}
+	if got, err := c.Get("app.key", nil, Cached(false)); err != nil || got != "kept" {
+		t.Errorf("etcd value after rejected Clear() = %v, %v; want kept", got, err)
+	}
+	if got, err := c.Get("app.key", nil, CacheOnly(true)); err != nil || got != "kept" {
+		t.Errorf("cache after rejected Clear() = %v, %v; want kept", got, err)
 	}
 	if err := c.Clear(CacheOnly(true)); err != nil {
 		t.Errorf("Clear(cacheOnly): %v", err)
