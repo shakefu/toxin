@@ -69,7 +69,7 @@ INPUT:
   - WHEN: 'the resolved member list is non-empty'
     MUST: 'load the CA, client certificate and client key files as the TLS credentials when their paths are set, adding the certificates of every comma-separated CA path to one pool'
     USES: root@EnvNaming
-  - WHEN: 'the resolved member list is non-empty and exactly one of the client certificate and client key paths is set'
+  - WHEN: 'the resolved member list is non-empty and exactly one of the client certificate and client key paths is set and the named file is readable and non-empty'
     MUST: 'log exactly one warning naming both paths, configure no client certificate, and not count the lone file as TLS material for the default scheme'
 RETURN:
   - WHEN: 'the resolved member list is non-empty'
