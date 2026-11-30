@@ -2,6 +2,17 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## v0.3.0 - 2026-11-30
+#### Features
+- add WithEnv opt-out, route etcd client logs, and validate incomplete auth - (99aa7d0) - Jacob Alheid, *Claude Fable 5.1*
+#### Bug Fixes
+- (**etcd**) reject incomplete client TLS pairs and scope env opt-out docs - (f6eb23b) - Jacob Alheid
+- enforce strict TLS file validation and scope proxy/credential rules - (25ef0a0) - Jacob Alheid, *Claude Haiku 5.5*
+#### Documentation
+- (**spec**) clarify lone TLS file warning condition - (560d602) - Jacob Alheid, *Claude Haiku 5.5*
+
+- - -
+
 ## v0.2.1 - 2026-11-30
 #### Bug Fixes
 - (**api**) allow cache-only and no-etcd Clear without WithAllowClear - (5dfeeef) - Jacob Alheid, *Claude Fable 5.1*
