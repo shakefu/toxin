@@ -2,6 +2,15 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## v0.2.1 - 2026-11-30
+#### Bug Fixes
+- (**api**) allow cache-only and no-etcd Clear without WithAllowClear - (5dfeeef) - Jacob Alheid, *Claude Fable 5.1*
+#### Tests
+- (**api**) prove cache-only Clear skips etcd and prevent cache masking - (20f10cc) - Jacob Alheid
+- (**api**) prove rejected guarded Clear leaves etcd and cache intact - (aa9e24f) - Jacob Alheid, *Claude Haiku 5.5*
+
+- - -
+
 ## v0.2.0 - 2026-11-28
 #### Features
 - <span style="background-color: #d73a49; color: white; padding: 2px 6px; border-radius: 3px; font-weight: bold; font-size: 0.85em;">BREAKING</span>address optional-etcd review findings - (3f925b4) - Jacob Alheid
