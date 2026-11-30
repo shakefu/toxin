@@ -416,10 +416,15 @@ func (c *Config) loadLocalSource() error {
 // non-string inherit value, or a read that actually failed, disables
 // inheritance for the rest of the config's life.
 func (c *Config) parentConfig() *Config {
+	p, _ := c.resolveParent()
+	return p
+}
+
+func (c *Config) resolveParent() (*Config, error) {
 	c.resolveMu.Lock()
 	defer c.resolveMu.Unlock()
 	if c.parent != nil || !c.inherit {
-		return c.parent
+		return c.parent, nil
 	}
 
 	v, found, err := c.lookup(c.coerceKey(c.inheritKey), callConfig{
@@ -432,11 +437,14 @@ func (c *Config) parentConfig() *Config {
 		// The breaker skipped the read without reaching the cluster; leave
 		// the parent unresolved so the next lookup that needs it retries.
 		c.log.Warnf("Inheritance value skipped while etcd is failing: %v", err)
+		return nil, err
 	case err != nil:
 		c.log.Warnf("Error getting inheritance value: %v", err)
 		c.inherit = false
+		return nil, err
 	case !found:
 		c.inherit = false
+		return nil, nil
 	default:
 		prefix, ok := v.(string)
 		if !ok {
@@ -445,7 +453,7 @@ func (c *Config) parentConfig() *Config {
 		}
 		c.parent = c.makeParent(prefix)
 	}
-	return c.parent
+	return c.parent, nil
 }
 
 // cachedValue returns a cached setting, reporting whether it was present.
