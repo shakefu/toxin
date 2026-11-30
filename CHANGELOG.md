@@ -2,6 +2,19 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## v0.4.0 - 2026-11-30
+#### Features
+- add JSON configuration-file sources - (8753d71) - Jacob Alheid, *Claude Fable 5.1*
+#### Bug Fixes
+- preserve shadowed backing settings and stage disk-cache parent - (850156c) - Jacob Alheid
+- keep FileCacheOnly offline and explicit overrides across dir deletes - (71c6c03) - Jacob Alheid, *Claude Haiku 5.5*
+- preserve explicit overrides across config-file reloads - (d9148ae) - Jacob Alheid, *Claude Haiku 5.5*
+- harden JSON config-file sources - (6fe830b) - Jacob Alheid, *Claude Haiku 5.5*
+#### Documentation
+- (**spec**) reconcile Config.Clear empty-namespace rule with config files - (8d0485b) - Jacob Alheid
+
+- - -
+
 ## v0.3.1 - 2026-11-30
 #### Bug Fixes
 - (**api**) propagate inherit-key and parent lookup errors without caching default - (973c286) - Jacob Alheid
