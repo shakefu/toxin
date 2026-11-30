@@ -181,9 +181,10 @@ type Config struct {
 	// of the inheritance design.
 	parent *Config
 
-	mu    sync.Mutex
-	cache map[string]any
-	hooks []func()
+	mu      sync.Mutex
+	cache   map[string]any
+	backing map[string]any
+	hooks   []func()
 	// fileOverrides holds the config-file keys and values the last read of
 	// the config files produced; etcd watch events do not displace them.
 	// Guarded by mu, so a watch event's check and store are atomic with
@@ -297,6 +298,7 @@ func New(opts ...Option) (*Config, error) {
 		inheritDepth:  o.inheritDepth,
 		log:           log.New(os.Stderr, level),
 		cache:         map[string]any{},
+		backing:       map[string]any{},
 		configFiles:   o.configFiles,
 	}
 
@@ -441,6 +443,7 @@ func (c *Config) makeParent(prefix string) *Config {
 		inheritDepth:  depth,
 		log:           c.log,
 		cache:         map[string]any{},
+		backing:       map[string]any{},
 	}
 	if c.fileCache != nil {
 		p.fileCache = NewFileCache(p.prefix, c.fileCache.dir)
@@ -526,11 +529,28 @@ func (c *Config) cachedValue(key string) (any, bool) {
 	return v, ok
 }
 
-// storeCached stores a setting in the cache.
+// storeCached stores a backing setting read from etcd in both the cache
+// and backing map.
 func (c *Config) storeCached(key string, value any) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.cache[key] = value
+	c.backing[key] = value
+	delete(c.staleFileValues, key)
+}
+
+// storeCachedFallback stores a default or inherited fallback in the cache,
+// recording it in backing only when no backing value exists and no config
+// file supplies the key, so a bypassing read never clobbers a file-shadowed
+// backing entry.
+func (c *Config) storeCachedFallback(key string, value any) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cache[key] = value
+	delete(c.staleFileValues, key)
+	if _, exists := c.backing[key]; !exists && !c.isFileOverride(key) {
+		c.backing[key] = value
+	}
 }
 
 // storeCachedIfAbsent stores a fallback without replacing a local setting
@@ -540,6 +560,10 @@ func (c *Config) storeCachedIfAbsent(key string, value any) {
 	defer c.mu.Unlock()
 	if _, exists := c.cache[key]; !exists {
 		c.cache[key] = value
+		delete(c.staleFileValues, key)
+		if _, hasBacking := c.backing[key]; !hasBacking && !c.isFileOverride(key) {
+			c.backing[key] = value
+		}
 	}
 }
 
@@ -551,6 +575,7 @@ func (c *Config) emptyCache() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.cache = map[string]any{}
+	c.backing = map[string]any{}
 	c.fileOverrides = nil
 	c.staleFileValues = nil
 	c.explicitKeys = nil

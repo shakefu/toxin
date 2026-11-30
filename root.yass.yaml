@@ -115,15 +115,17 @@ content: |
   namespace: from the files' inherit key when they hold one, a non-string
   value disabling inheritance; or, when the files dropped it and the
   cached value is still the file-supplied one, from the namespace alone —
-  from the cache file alone under fileCacheOnly, which never contacts
-  etcd — a miss disabling inheritance. A stale file value never resolves the
+  from the cache file alone when a cache file answers the load or under
+  fileCacheOnly, without contacting etcd — a miss disabling inheritance. A stale file value never resolves the
   parent, and a parent once resolved stays fixed.
   Config files are read-only to toxin: they are never written, a config
   file that is the file cache for the prefix is rejected, and their
   values reach etcd only through a load that explicitly writes through.
   The file cache persists the backing settings alone, never a value a
   config file supplies or supplied on an earlier read and still live
-  after a merging load, so a key dropped from a file falls back to the
+  after a merging load. Shadowed backing settings survive merging loads,
+  and explicit writes, including same-value writes to previously dropped
+  file keys, are persisted; a key dropped from a file falls back to the
   backing value on the next clearing reload. An explicit override of a
   config-file key is backing data and is persisted.
   An etcd watch event does not displace a config-file value, and a watched

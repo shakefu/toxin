@@ -64,8 +64,12 @@ func (c *Config) watchLoop(w *etcd.Watcher) {
 func (c *Config) storeWatched(key string, value any) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if _, explicit := c.explicitKeys[key]; !explicit {
+		c.backing[key] = value
+	}
 	if !c.isFileOverride(key) {
 		c.cache[key] = value
+		delete(c.staleFileValues, key)
 	}
 }
 
@@ -73,8 +77,12 @@ func (c *Config) storeWatched(key string, value any) {
 func (c *Config) dropWatched(key string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if _, explicit := c.explicitKeys[key]; !explicit {
+		delete(c.backing, key)
+	}
 	if !c.isFileOverride(key) {
 		delete(c.cache, key)
+		delete(c.staleFileValues, key)
 	}
 }
 
@@ -91,6 +99,7 @@ func (c *Config) emptyCacheKeepingFiles() {
 		}
 	}
 	c.cache = make(map[string]any, len(c.fileOverrides))
+	c.backing = make(map[string]any, len(explicit))
 	for k, v := range c.fileOverrides {
 		c.cache[k] = v
 	}
@@ -98,6 +107,7 @@ func (c *Config) emptyCacheKeepingFiles() {
 	// any other watch event.
 	for k, v := range explicit {
 		c.cache[k] = v
+		c.backing[k] = v
 	}
 	c.staleFileValues = nil
 }

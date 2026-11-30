@@ -26,6 +26,8 @@ references live in the sibling repos `../pyconfig` and `../jetconfig`.
   settings `install` returns, never config-file-only keys.
   `Config.explicitKeys` records explicit `Set`s on file keys (`set.go`);
   a load's own write-through uses the unexported `set`, never `Set`.
+  `Config.backing` tracks source values independently of file shadows so
+  merging loads preserve the values the file cache can persist.
 - `cmd/toxin` — the binary's `main`; version is set at link time.
 - `internal/etcd` — the etcd v3 client layer behind `10-etcd3`. `New`
   reads `TOXIN_ETCD`/`TOXIN_AUTH`/`TOXIN_SSL_*`; `NewWithOptions` takes

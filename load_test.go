@@ -579,6 +579,215 @@ func TestLoadCacheFileOmitsConfigFileOnlyKeys(t *testing.T) {
 	}
 }
 
+func TestLoadMergingConfigPreservesShadowedCacheBacking(t *testing.T) {
+	clearConfigEnv(t)
+	dir, cacheDir := t.TempDir(), t.TempDir()
+	fc := NewFileCache("backing-merge/", cacheDir)
+	if err := fc.Save(map[string]any{"shared": "backing", "keep": "k"}); err != nil {
+		t.Fatal(err)
+	}
+	path := writeConfigFile(t, dir, "app.json", `{"shared":"file","fileonly":"f"}`)
+	c, err := New(WithPrefix("backing-merge/"), WithFileCache(cacheDir), WithConfigFile(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.Load(WithConfig(map[string]any{"z": 1})); err != nil {
+		t.Fatal(err)
+	}
+	saved := readCacheFile(t, c.fileCache)
+	if saved["shared"] != "backing" || saved["keep"] != "k" || saved["z"] != float64(1) {
+		t.Fatalf("backing cache = %v", saved)
+	}
+	if _, ok := saved["fileonly"]; ok {
+		t.Fatalf("file-only value persisted: %v", saved)
+	}
+	writeConfigFile(t, dir, "app.json", `{}`)
+	if err := c.Reload(true); err != nil {
+		t.Fatal(err)
+	}
+	if got := getCached(t, c, "shared"); got != "backing" {
+		t.Fatalf("shared = %v", got)
+	}
+}
+
+func TestSameValueSetPromotesStaleFileValueToBacking(t *testing.T) {
+	clearConfigEnv(t)
+	dir, cacheDir := t.TempDir(), t.TempDir()
+	path := writeConfigFile(t, dir, "app.json", `{"a":"file"}`)
+	c, err := New(WithPrefix("same-set/"), WithFileCache(cacheDir), WithConfigFile(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.Load(); err != nil {
+		t.Fatal(err)
+	}
+	writeConfigFile(t, dir, "app.json", `{}`)
+	if _, err = c.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if err = c.Set("a", "file"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.Load(WithConfig(map[string]any{"z": 1})); err != nil {
+		t.Fatal(err)
+	}
+	saved := readCacheFile(t, c.fileCache)
+	if saved["a"] != "file" || saved["z"] != float64(1) {
+		t.Fatalf("cache file = %v", saved)
+	}
+}
+
+func TestSameValueWithConfigPromotesStaleFileValue(t *testing.T) {
+	clearConfigEnv(t)
+	dir, cacheDir := t.TempDir(), t.TempDir()
+	path := writeConfigFile(t, dir, "app.json", `{"a":"file"}`)
+	c, err := New(WithPrefix("same-config/"), WithFileCache(cacheDir), WithConfigFile(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.Load(); err != nil {
+		t.Fatal(err)
+	}
+	writeConfigFile(t, dir, "app.json", `{}`)
+	if _, err = c.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.Load(WithConfig(map[string]any{"a": "file"})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.Load(WithConfig(map[string]any{"z": 1})); err != nil {
+		t.Fatal(err)
+	}
+	saved := readCacheFile(t, c.fileCache)
+	if saved["a"] != "file" || !jsonEqual(t, saved["z"], 1) {
+		t.Fatalf("cache file = %v, want a=file and z=1", saved)
+	}
+}
+
+// root@Sources: a cache-bypassing Get that falls back to a caller default
+// never overwrites a file-shadowed backing entry in the disk cache.
+func TestBypassGetDefaultDoesNotClobberShadowedBacking(t *testing.T) {
+	raw := newRawClient(t)
+	_, _, _ = raw.Delete(t.Context(), "/load-cf-bypass-def", true)
+	dir, cacheDir := t.TempDir(), t.TempDir()
+	if err := NewFileCache("load-cf-bypass-def/", cacheDir).Save(map[string]any{"shared": "backing"}); err != nil {
+		t.Fatal(err)
+	}
+	path := writeConfigFile(t, dir, "app.json", `{"shared":"file"}`)
+	t.Setenv("TOXIN_CONFIG", "")
+	c := newTestConfig(t, WithPrefix("load-cf-bypass-def/"), WithFileCache(cacheDir), WithConfigFile(path))
+	if _, err := c.Load(); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got, err := c.Get("shared", "fallback", Cached(false)); err != nil || got != "fallback" {
+		t.Fatalf("Get(Cached(false)) = %v, %v; want fallback", got, err)
+	}
+	if _, err := c.Load(WithConfig(map[string]any{"z": 1})); err != nil {
+		t.Fatalf("Load(WithConfig): %v", err)
+	}
+	saved := readCacheFile(t, c.fileCache)
+	if saved["shared"] != "backing" || !jsonEqual(t, saved["z"], 1) {
+		t.Fatalf("cache file = %v, want shared=backing and z=1", saved)
+	}
+}
+
+func TestLoadMergingConfigPreservesShadowedEtcdBacking(t *testing.T) {
+	raw := newRawClient(t)
+	_, _, _ = raw.Delete(t.Context(), "/load-cf-etcd-backing", true)
+	rawPut(t, raw, "/load-cf-etcd-backing/shared", `"etcd"`)
+	dir, cacheDir := t.TempDir(), t.TempDir()
+	path := writeConfigFile(t, dir, "app.json", `{"shared":"file","fileonly":"f"}`)
+
+	t.Setenv("TOXIN_CONFIG", "")
+	c := newTestConfig(t, WithPrefix("load-cf-etcd-backing/"), WithFileCache(cacheDir), WithConfigFile(path))
+	if _, err := c.Load(); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if _, err := c.Load(WithConfig(map[string]any{"z": 1})); err != nil {
+		t.Fatalf("Load(WithConfig): %v", err)
+	}
+	saved := readCacheFile(t, c.fileCache)
+	if saved["shared"] != "etcd" || !jsonEqual(t, saved["z"], 1) {
+		t.Fatalf("cache file = %v, want shared=etcd and z=1", saved)
+	}
+	if _, ok := saved["fileonly"]; ok {
+		t.Fatalf("file-only value persisted: %v", saved)
+	}
+	writeConfigFile(t, dir, "app.json", `{}`)
+	if err := c.Reload(true); err != nil {
+		t.Fatalf("Reload(true): %v", err)
+	}
+	if got := getCached(t, c, "shared"); got != "etcd" {
+		t.Fatalf("after Reload(true) shared = %v, want etcd", got)
+	}
+}
+
+func TestClearingLoadsDoNotResurrectRemovedBacking(t *testing.T) {
+	clearConfigEnv(t)
+	c, err := New(WithPrefix("clear-no-resurrect/"), WithFileCache(t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Load(WithConfig(map[string]any{"a": 1})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Load(WithConfig(map[string]any{"b": 2}), Merge(false)); err != nil {
+		t.Fatal(err)
+	}
+	saved := readCacheFile(t, c.fileCache)
+	if len(saved) != 1 || !jsonEqual(t, saved["b"], 2) {
+		t.Fatalf("cache file after Merge(false) = %v, want only b=2", saved)
+	}
+
+	raw := newRawClient(t)
+	_, _, _ = raw.Delete(t.Context(), "/clear-etcd-no-resurrect", true)
+	rawPut(t, raw, "/clear-etcd-no-resurrect/a", `"one"`)
+	rawPut(t, raw, "/clear-etcd-no-resurrect/b", `"two"`)
+	t.Setenv("TOXIN_CONFIG", "")
+	ce := newTestConfig(t, WithPrefix("clear-etcd-no-resurrect/"), WithFileCache(t.TempDir()))
+	if _, err := ce.Load(); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if _, _, err := raw.Delete(t.Context(), "/clear-etcd-no-resurrect/a", false); err != nil {
+		t.Fatalf("raw delete: %v", err)
+	}
+	if err := os.Remove(ce.fileCache.Filename()); err != nil {
+		t.Fatalf("removing cache file: %v", err)
+	}
+	if err := ce.Reload(true); err != nil {
+		t.Fatalf("Reload(true): %v", err)
+	}
+	saved = readCacheFile(t, ce.fileCache)
+	if len(saved) != 1 || saved["b"] != "two" {
+		t.Fatalf("cache file after Reload(true) = %v, want only b=two", saved)
+	}
+}
+
+func TestEtcdSameValueAsDroppedFileKeyPersists(t *testing.T) {
+	raw := newRawClient(t)
+	_, _, _ = raw.Delete(t.Context(), "/etcd-same-dropped", true)
+	rawPut(t, raw, "/etcd-same-dropped/a", `"file"`)
+	dir, cacheDir := t.TempDir(), t.TempDir()
+	path := writeConfigFile(t, dir, "app.json", `{"a":"file"}`)
+
+	t.Setenv("TOXIN_CONFIG", "")
+	c := newTestConfig(t, WithPrefix("etcd-same-dropped/"), WithFileCache(cacheDir), WithConfigFile(path))
+	writeConfigFile(t, dir, "app.json", `{}`)
+	if _, err := c.Load(); err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if _, err := c.Load(WithConfig(map[string]any{"z": 1})); err != nil {
+		t.Fatalf("Load(WithConfig): %v", err)
+	}
+	saved := readCacheFile(t, c.fileCache)
+	if saved["a"] != "file" || !jsonEqual(t, saved["z"], 1) {
+		t.Fatalf("cache file = %v, want a=file and z=1", saved)
+	}
+}
+
 // root@Sources: a config-file key shadowing an etcd value, once removed
 // from the file, gives way to the etcd value again on a clearing reload.
 func TestReloadRestoresEtcdValueShadowedByRemovedFileKey(t *testing.T) {
@@ -992,6 +1201,149 @@ func TestLoadFileCacheOnlyDroppedInheritStaysOffline(t *testing.T) {
 	}
 	if got := getCached(t, c, "x"); got != "cache" {
 		t.Errorf("x = %v, want cache", got)
+	}
+}
+
+func TestLoadDiskCacheDroppedInheritStaysOffline(t *testing.T) {
+	clearConfigEnv(t)
+	cacheDir, dir := t.TempDir(), t.TempDir()
+	if err := NewFileCache("disk-drop-inh/", cacheDir).Save(map[string]any{"config.inherit": "disk-parent/"}); err != nil {
+		t.Fatal(err)
+	}
+	path := writeConfigFile(t, dir, "app.json", `{"config":{"inherit":"old-parent/"}}`)
+	c, err := New(WithPrefix("disk-drop-inh/"), WithHosts("127.0.0.1:1"), WithFileCache(cacheDir), WithConfigFile(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeConfigFile(t, dir, "app.json", `{}`)
+	done := make(chan error, 1)
+	go func() { _, e := c.Load(); done <- e }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Load contacted unreachable etcd")
+	}
+	if got := parentPrefix(c); got != "disk-parent/" {
+		t.Fatalf("parent = %q", got)
+	}
+}
+
+func TestLoadNoEtcdDiskCacheDroppedInheritResolvesParent(t *testing.T) {
+	clearConfigEnv(t)
+	cacheDir, dir := t.TempDir(), t.TempDir()
+	for prefix, values := range map[string]map[string]any{"noetcd-child/": {"config.inherit": "noetcd-parent/"}, "noetcd-parent/": {"inherited": "yes"}} {
+		if err := NewFileCache(prefix, cacheDir).Save(values); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := writeConfigFile(t, dir, "app.json", `{"config":{"inherit":"old-parent/"}}`)
+	c, err := New(WithPrefix("noetcd-child/"), WithFileCache(cacheDir), WithConfigFile(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeConfigFile(t, dir, "app.json", `{}`)
+	if _, err := c.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if got := parentPrefix(c); got != "noetcd-parent/" {
+		t.Fatalf("parent = %q", got)
+	}
+	if got, err := c.Get("inherited", nil); err != nil || got != "yes" {
+		t.Fatalf("Get = %v, %v", got, err)
+	}
+}
+
+func TestLoadDiskCacheWithoutInheritDisablesOffline(t *testing.T) {
+	clearConfigEnv(t)
+	cacheDir, dir := t.TempDir(), t.TempDir()
+	if err := NewFileCache("disk-no-inh/", cacheDir).Save(map[string]any{"x": "cache"}); err != nil {
+		t.Fatal(err)
+	}
+	path := writeConfigFile(t, dir, "app.json", `{"config":{"inherit":"old-parent/"}}`)
+	c, err := New(WithPrefix("disk-no-inh/"), WithHosts("127.0.0.1:1"), WithFileCache(cacheDir), WithConfigFile(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeConfigFile(t, dir, "app.json", `{}`)
+	done := make(chan error, 1)
+	go func() { _, e := c.Load(); done <- e }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Load contacted unreachable etcd")
+	}
+	if c.inheritanceEnabled() {
+		t.Fatal("inheritance remained enabled")
+	}
+}
+
+func TestLoadResolvedOrDisabledInheritSkipsLookup(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		option     Option
+		wantParent string
+		wantEnable bool
+	}{
+		{"fixed", WithInheritPrefix("fixed-parent/"), "fixed-parent/", true},
+		{"disabled", WithInherit(false), "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearConfigEnv(t)
+			dir := t.TempDir()
+			path := writeConfigFile(t, dir, "app.json", `{"config":{"inherit":"old-parent/"}}`)
+			// No file cache and unreachable etcd: stageInheritParent must
+			// return immediately without calling etcdGet.
+			c, err := New(WithPrefix("resolved-inh/"), WithHosts("127.0.0.1:1"), WithConfigFile(path), tc.option)
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() {
+				undo, e := c.stageInheritParent(map[string]any{}, false, nil, false)
+				if undo != nil {
+					undo()
+				}
+				done <- e
+			}()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("stageInheritParent contacted unreachable etcd")
+			}
+			if got := parentPrefix(c); got != tc.wantParent {
+				t.Fatalf("parent = %q, want %q", got, tc.wantParent)
+			}
+			if got := c.inheritanceEnabled(); got != tc.wantEnable {
+				t.Fatalf("inheritanceEnabled = %v, want %v", got, tc.wantEnable)
+			}
+		})
+	}
+}
+
+func TestLoadDiskCacheInheritWinsOverEtcd(t *testing.T) {
+	clearConfigEnv(t)
+	raw := newRawClient(t)
+	_, _, _ = raw.Delete(t.Context(), "/disk-inh-wins", true)
+	rawPut(t, raw, "/disk-inh-wins/config.inherit", `"parent-a/"`)
+	dir, cacheDir := t.TempDir(), t.TempDir()
+	_ = NewFileCache("disk-inh-wins/", cacheDir).Save(map[string]any{"config.inherit": "parent-b/"})
+	path := writeConfigFile(t, dir, "app.json", `{"config":{"inherit":"old-parent/"}}`)
+	c := newTestConfig(t, WithPrefix("disk-inh-wins/"), WithFileCache(cacheDir), WithConfigFile(path))
+	writeConfigFile(t, dir, "app.json", `{}`)
+	if _, err := c.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if got := parentPrefix(c); got != "parent-b/" {
+		t.Fatalf("parent = %q", got)
 	}
 }
 
