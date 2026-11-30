@@ -138,6 +138,26 @@ func TestClearCacheOnlyWithoutAllowClearPreservesEtcd(t *testing.T) {
 	}
 }
 
+// 20-api@Config.Clear::SIDE-EFFECT: cacheOnly empties the cache without
+// requiring allowClear or contacting etcd.
+func TestClearCacheOnlyDoesNotContactEtcd(t *testing.T) {
+	c := newTestConfig(t, WithPrefix("clear-cacheonly-closed/"), WithAllowClear(false))
+	if err := c.Set("app.key", "stored"); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	if err := c.client.Close(); err != nil {
+		t.Fatalf("closing the client: %v", err)
+	}
+
+	if err := c.Clear(CacheOnly(true)); err != nil {
+		t.Fatalf("Clear(cacheOnly) with closed etcd client: %v", err)
+	}
+	got, err := c.Get("app.key", nil, CacheOnly(true))
+	if err != nil || got != nil {
+		t.Errorf("cache after Clear(cacheOnly) = %v, %v; want empty cache", got, err)
+	}
+}
+
 // root@toxin::INVARIANT: etcd failures surface to library callers as
 // errors — an etcd delete failure other than not-found is returned by
 // Clear, not treated as the already-empty namespace.
