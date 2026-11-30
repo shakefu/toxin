@@ -1,7 +1,9 @@
 package toxin
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	"github.com/shakefu/toxin/internal/etcd"
+	"github.com/shakefu/toxin/internal/log"
 	"github.com/shakefu/toxin/internal/testutil"
 )
 
@@ -623,6 +626,25 @@ func (p *stallProxy) pipe(dst, src net.Conn) {
 	}
 }
 
+// syncBuffer is a goroutine-safe bytes.Buffer for capturing log output
+// across concurrent lookups.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.String()
+}
+
 // parentState reads the lazily resolved inheritance state under its lock.
 func (c *Config) parentState() (inherit bool, parent *Config) {
 	c.resolveMu.Lock()
@@ -673,12 +695,15 @@ func TestSkippedInheritReadDoesNotDisableInheritance(t *testing.T) {
 	if inherit, _ := c.parentState(); !inherit {
 		t.Fatal("inheritance disabled by a skipped Get")
 	}
+	if _, ok := c.cachedValue("shared.key"); ok {
+		t.Fatal("skipped Get cached the default")
+	}
 
 	// The cluster recovers; after the cooldown the probe reaches it and the
 	// same Config resolves its parent.
 	proxy.setPaused(false)
 	waitFor(t, 15*time.Second, "inherited value after recovery", func() bool {
-		v, err := c.Get("shared.key", "default", Cached(false))
+		v, err := c.Get("shared.key", "default")
 		return err == nil && v == "from-base"
 	})
 	if inherit, parent := c.parentState(); !inherit || parent == nil {
@@ -746,5 +771,275 @@ func TestDumpDuringCooldownThenRecoversInheritance(t *testing.T) {
 	}
 	if inherit, parent := c.parentState(); !inherit || parent == nil {
 		t.Errorf("after recovery inherit=%v parent=%v, want the parent resolved", inherit, parent)
+	}
+}
+
+// 20-api@Config.Get::ERROR / 10-etcd3@etcd.Client::INVARIANT: when the
+// child setting read genuinely returns not-found and only the subsequent
+// inherit-key read is skipped during the breaker's cooldown, Get returns
+// the default uncached, GetStrict returns nil with the skipped error,
+// inheritance stays enabled and unresolved, and a normal cached Get
+// recovers once the cluster answers again.
+func TestGetSkippedInheritKeyReadReturnsDefaultUncachedAndRecovers(t *testing.T) {
+	const prefix = "get-skip-inh-key/"
+	setupInherit(t, prefix)
+	proxy := newStallProxy(t, testutil.Etcd(t))
+	clearToxinEnv(t)
+	c, err := New(WithHosts(proxy.addr()), WithPrefix(prefix))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+
+	if _, err := c.Get("app.warm", nil, Cached(false), AllowInherited(false)); err != nil {
+		t.Fatalf("warm-up Get: %v", err)
+	}
+
+	buf := &syncBuffer{}
+	c.log = log.New(buf, log.Warn)
+
+	c.resolveMu.Lock()
+	locked := true
+	unlock := func() {
+		if locked {
+			locked = false
+			c.resolveMu.Unlock()
+		}
+	}
+	defer unlock()
+
+	type lookupResult struct {
+		val any
+		err error
+	}
+	g1 := make(chan lookupResult, 1)
+	g2 := make(chan lookupResult, 1)
+	go func() {
+		v, err := c.Get("shared.key", "default")
+		g1 <- lookupResult{v, err}
+	}()
+	go func() {
+		v, err := c.GetStrict("shared.key")
+		g2 <- lookupResult{v, err}
+	}()
+
+	childMiss := "Key not found: /" + prefix + "shared.key"
+	waitFor(t, 5*time.Second, "both child not-found reads", func() bool {
+		return strings.Count(buf.String(), childMiss) == 2
+	})
+
+	proxy.setPaused(true)
+	if _, err := c.Get("app.trip", "d", AllowInherited(false)); err == nil || etcd.Skipped(err) {
+		t.Fatalf("stalled Get = %v, want a real deadline failure", err)
+	}
+	unlock()
+
+	r1 := <-g1
+	r2 := <-g2
+	if r1.val != "default" || !etcd.Skipped(r1.err) {
+		t.Errorf("Get = %v, %v; want %q with a skipped error", r1.val, r1.err, "default")
+	}
+	if r2.val != nil || !etcd.Skipped(r2.err) || errors.Is(r2.err, ErrNoSetting) {
+		t.Errorf("GetStrict = %v, %v; want nil with a skipped error (not ErrNoSetting)", r2.val, r2.err)
+	}
+	if v, ok := c.cachedValue("shared.key"); ok {
+		t.Fatalf("skipped inherit-key Get cached %v; want nothing cached", v)
+	}
+	if inherit, parent := c.parentState(); !inherit || parent != nil {
+		t.Fatalf("after skipped inherit-key read inherit=%v parent=%v, want enabled and unresolved", inherit, parent)
+	}
+	if !strings.Contains(buf.String(), "Inheritance value skipped") {
+		t.Errorf("log %q does not report the skipped inherit-key read", buf.String())
+	}
+
+	proxy.setPaused(false)
+	waitFor(t, 15*time.Second, "inherited value after recovery", func() bool {
+		v, err := c.Get("shared.key", "default")
+		return err == nil && v == "from-base"
+	})
+	if inherit, parent := c.parentState(); !inherit || parent == nil {
+		t.Errorf("after recovery inherit=%v parent=%v, want the parent resolved", inherit, parent)
+	}
+}
+
+// 20-api@Config.Get::ERROR / 10-etcd3@etcd.Client::INVARIANT: when the
+// child setting read genuinely returns not-found and the parent is already
+// resolved, a parent lookup skipped during the breaker's cooldown returns
+// the default uncached (on both child and parent) for Get and nil with the
+// skipped error for GetStrict, then recovers on a normal cached Get.
+func TestGetSkippedParentLookupReturnsDefaultUncachedAndRecovers(t *testing.T) {
+	const (
+		prefix = "get-skip-parent/"
+		base   = "inh-base-get-skip-parent"
+	)
+	rawPut(t, newRawClient(t), "/"+base+"/shared.key", "from-base")
+	proxy := newStallProxy(t, testutil.Etcd(t))
+	clearToxinEnv(t)
+	c, err := New(WithHosts(proxy.addr()), WithPrefix(prefix), WithInheritPrefix(base+"/"))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+
+	if _, err := c.Get("app.warm", nil, Cached(false), AllowInherited(false)); err != nil {
+		t.Fatalf("warm-up Get: %v", err)
+	}
+
+	buf := &syncBuffer{}
+	c.log = log.New(buf, log.Warn)
+	c.parent.log = c.log
+
+	c.resolveMu.Lock()
+	locked := true
+	unlock := func() {
+		if locked {
+			locked = false
+			c.resolveMu.Unlock()
+		}
+	}
+	defer unlock()
+
+	type lookupResult struct {
+		val any
+		err error
+	}
+	g1 := make(chan lookupResult, 1)
+	g2 := make(chan lookupResult, 1)
+	go func() {
+		v, err := c.Get("shared.key", "default")
+		g1 <- lookupResult{v, err}
+	}()
+	go func() {
+		v, err := c.GetStrict("shared.key")
+		g2 <- lookupResult{v, err}
+	}()
+
+	childMiss := "Key not found: /" + prefix + "shared.key"
+	waitFor(t, 5*time.Second, "both child not-found reads", func() bool {
+		return strings.Count(buf.String(), childMiss) == 2
+	})
+
+	proxy.setPaused(true)
+	if _, err := c.Get("app.trip", "d", AllowInherited(false)); err == nil || etcd.Skipped(err) {
+		t.Fatalf("stalled Get = %v, want a real deadline failure", err)
+	}
+	unlock()
+
+	r1 := <-g1
+	r2 := <-g2
+	if r1.val != "default" || !etcd.Skipped(r1.err) {
+		t.Errorf("Get = %v, %v; want %q with a skipped error", r1.val, r1.err, "default")
+	}
+	if r2.val != nil || !etcd.Skipped(r2.err) || errors.Is(r2.err, ErrNoSetting) {
+		t.Errorf("GetStrict = %v, %v; want nil with a skipped error (not ErrNoSetting)", r2.val, r2.err)
+	}
+	if v, ok := c.cachedValue("shared.key"); ok {
+		t.Fatalf("skipped parent lookup cached %v on child; want nothing cached", v)
+	}
+	if v, ok := c.parent.cachedValue("shared.key"); ok {
+		t.Fatalf("skipped parent lookup cached %v on parent; want nothing cached", v)
+	}
+	if !strings.Contains(buf.String(), "Error getting inherited key") {
+		t.Errorf("log %q does not report the failed inherited lookup", buf.String())
+	}
+
+	proxy.setPaused(false)
+	waitFor(t, 15*time.Second, "inherited value after recovery", func() bool {
+		v, err := c.Get("shared.key", "default")
+		return err == nil && v == "from-base"
+	})
+}
+
+// 20-api@Config.Get::ERROR / 20-api@Inheritance rule 4: a real
+// (non-skipped) failure on either the inherit-key read or the inherited
+// parent lookup propagates to Get (with the uncached default) and
+// GetStrict (with nil and not ErrNoSetting), disabling inheritance when
+// the inherit-key read itself failed.
+func TestInheritanceReadFailuresPropagate(t *testing.T) {
+	for _, strict := range []bool{false, true} {
+		for _, fixedParent := range []bool{false, true} {
+			name := fmt.Sprintf("strict=%v/fixed=%v", strict, fixedParent)
+			t.Run(name, func(t *testing.T) {
+				prefix := fmt.Sprintf("fail-inh-%v-%v/", strict, fixedParent)
+				base := "inh-base-" + strings.TrimSuffix(prefix, "/")
+				setupInherit(t, prefix)
+				opts := []Option{WithPrefix(prefix)}
+				if fixedParent {
+					opts = append(opts, WithInheritPrefix(base+"/"))
+				}
+				c := newTestConfig(t, opts...)
+				t.Cleanup(func() { _ = c.Close() })
+
+				buf := &syncBuffer{}
+				c.log = log.New(buf, log.Warn)
+				if c.parent != nil {
+					c.parent.log = c.log
+				}
+
+				c.resolveMu.Lock()
+				locked := true
+				unlock := func() {
+					if locked {
+						locked = false
+						c.resolveMu.Unlock()
+					}
+				}
+				defer unlock()
+
+				type lookupResult struct {
+					val any
+					err error
+				}
+				ch := make(chan lookupResult, 1)
+				go func() {
+					if strict {
+						v, err := c.GetStrict("shared.key")
+						ch <- lookupResult{v, err}
+					} else {
+						v, err := c.Get("shared.key", "default")
+						ch <- lookupResult{v, err}
+					}
+				}()
+
+				childMiss := "Key not found: /" + prefix + "shared.key"
+				waitFor(t, 5*time.Second, "child not-found log", func() bool {
+					return strings.Contains(buf.String(), childMiss)
+				})
+				if err := c.client.Close(); err != nil {
+					t.Fatalf("closing the client: %v", err)
+				}
+				unlock()
+
+				r := <-ch
+				if r.err == nil || etcd.Skipped(r.err) || errors.Is(r.err, ErrNoSetting) {
+					t.Fatalf("result = %v, %v; want a real non-skipped etcd error", r.val, r.err)
+				}
+				if strict {
+					if r.val != nil {
+						t.Fatalf("GetStrict = %v, want nil on error", r.val)
+					}
+				} else if r.val != "default" {
+					t.Fatalf("Get = %v, want the default %q on error", r.val, "default")
+				}
+				if v, ok := c.cachedValue("shared.key"); ok {
+					t.Fatalf("failed lookup cached %v on child; want nothing cached", v)
+				}
+				if !fixedParent {
+					if inherit, parent := c.parentState(); inherit || parent != nil {
+						t.Fatalf("after real inherit-key failure inherit=%v parent=%v, want disabled and nil", inherit, parent)
+					}
+					if !strings.Contains(buf.String(), "Error getting inheritance value") {
+						t.Errorf("log %q does not report the failed inherit-key read", buf.String())
+					}
+				} else {
+					if v, ok := c.parent.cachedValue("shared.key"); ok {
+						t.Fatalf("failed lookup cached %v on parent; want nothing cached", v)
+					}
+					if !strings.Contains(buf.String(), "Error getting inherited key") {
+						t.Errorf("log %q does not report the failed inherited lookup", buf.String())
+					}
+				}
+			})
+		}
 	}
 }

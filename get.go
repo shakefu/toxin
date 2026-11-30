@@ -94,7 +94,11 @@ func (c *Config) lookup(key string, o callConfig) (any, bool, error) {
 	}
 
 	if o.allowInherited && c.inheritanceEnabled() {
-		if p := c.parentConfig(); p != nil {
+		p, err := c.resolveParent()
+		if err != nil {
+			return nil, false, err
+		}
+		if p != nil {
 			if c.client == nil {
 				if err := p.loadLocalSource(); err != nil {
 					return nil, false, err
@@ -108,9 +112,8 @@ func (c *Config) lookup(key string, o callConfig) (any, bool, error) {
 			case pErr != nil && c.client == nil:
 				return nil, false, pErr
 			case pErr != nil:
-				// An inherited etcd lookup that fails falls back to the
-				// default, as jetconfig did.
 				c.log.Warnf("Error getting inherited key: %v", pErr)
+				return nil, false, pErr
 			case pFound:
 				if c.cacheOn && o.cacheResult {
 					if c.client == nil {

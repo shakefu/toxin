@@ -121,15 +121,15 @@ RETURN:
   - WHEN: 'the strict variant finds the key unset'
     MUST: 'return the error ''No setting "<key>"'''
 ERROR:
-  - WHEN: 'etcd is configured and the etcd read fails with anything other than not-found'
-    MUST: 'return that error to the caller, with the call-site default as the value and without caching the default, while the strict variant returns no value with the error'
+  - WHEN: 'etcd is configured and an etcd read for the setting, inherit key, or inherited lookup fails with anything other than not-found, including a read skipped while etcd is failing fast'
+    MUST: 'return that error with the call-site default and without caching the default, while the strict variant returns no value with the error'
   - WHEN: 'etcd is configured and the etcd response carries no entry'
     MUST: 'treat the key as unset and log a warning'
   - WHEN: 'etcd is not configured and a parent file cache cannot be read'
     MUST: 'return the file-cache error without logging, with the call-site default as the value, while the strict variant returns no value with the error'
     USES: Inheritance
   - WHEN: 'etcd is configured and the inherit-key read is skipped because the etcd client is failing fast'
-    MUST: 'leave inheritance enabled and the parent unresolved, so the next lookup that needs it reads the inherit key again'
+    MUST: 'leave inheritance enabled and the parent unresolved, return the skipped error without caching the call-site default, so the next lookup retries the inherit key'
     USES: Inheritance
     SEE: 10-etcd3@etcd.Client::INVARIANT
 INVARIANT:
