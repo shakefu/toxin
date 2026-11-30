@@ -107,9 +107,10 @@ func WithWatch(on bool) Option {
 	return func(o *options) { o.watch, o.watchSet = on, true }
 }
 
-// WithAllowClear permits Clear to delete the namespace from etcd, or to
-// empty the in-process settings when etcd is not configured; without it
-// (the default) Clear refuses.
+// WithAllowClear permits Clear to delete the namespace from etcd when
+// etcd is configured and cacheOnly is unset; without it (the default)
+// such a Clear refuses. CacheOnly(true) and instances without etcd always
+// empty the cache regardless of allowClear.
 func WithAllowClear(on bool) Option {
 	return func(o *options) { o.allowClear = on }
 }

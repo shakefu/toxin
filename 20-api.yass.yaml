@@ -306,7 +306,8 @@ SIDE-EFFECT:
     MUST: 'recursively delete the prefix namespace'
     SEE: 10-etcd3@etcd.Delete
   - WHEN: 'cacheOnly is unset, the allowClear option is on, etcd is configured, and the namespace is already empty'
-    MUST: 'succeed without error and leave the cache as it is'
+    MUST: 'succeed without error, drop active config-file overrides and file-derived cached values, and leave other cached values as they are'
+    USES: root@Sources
   - WHEN: 'cacheOnly is set'
     MUST: 'empty the cache without requiring allowClear and without contacting etcd'
   - WHEN: 'the namespace delete removed entries'

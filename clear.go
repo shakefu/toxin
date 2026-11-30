@@ -13,10 +13,12 @@ import (
 // and instances without etcd always just empty the cache.
 //
 // With cacheOnly the cache alone is emptied and etcd is untouched. A
-// namespace that is already empty succeeds without error and leaves the
-// cache as it is; the cache is emptied when cacheOnly is set or the
-// namespace delete removed entries. Without configured etcd, Clear empties
-// the cache without a namespace delete, regardless of allowClear.
+// namespace that is already empty (or deletes nothing) succeeds without
+// error, drops active config-file overrides and file-derived cached
+// values, and leaves other cached values as they are; the entire cache is
+// emptied when cacheOnly is set or the namespace delete removed entries.
+// Without configured etcd, Clear empties the cache without a namespace
+// delete, regardless of allowClear.
 func (c *Config) Clear(opts ...CallOption) error {
 	o := clearDefaults(opts)
 
