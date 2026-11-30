@@ -103,34 +103,30 @@ func TestNewWithOptionsUsesSuppliedAuthAndTLS(t *testing.T) {
 		t.Errorf("unreadable SSLCA error = %v, want a generic message naming %q", err, bad)
 	}
 	warnings.Reset()
-	c3, err := NewWithOptions(Options{Members: []string{"127.0.0.1:2379"}, SSLCert: ca})
+	cert, key := writeTestCert(t, filepath.Join(dir, "client"))
+	c3, err := NewWithOptions(Options{Members: []string{"127.0.0.1:2379"}, SSLCert: cert, SSLKey: key})
 	if err != nil {
-		t.Fatalf("NewWithOptions with a lone client certificate: %v", err)
+		t.Fatalf("NewWithOptions with client certificate and key: %v", err)
 	}
 	defer c3.Close()
-	if got := warnings.String(); !strings.Contains(got, "client certificate") || !strings.Contains(got, ca) ||
-		strings.Contains(got, "TOXIN_") {
-		t.Errorf("incomplete pair warning = %q, want a generic message naming %q", got, ca)
+	if got := c3.Endpoints(); !reflect.DeepEqual(got, []string{"https://127.0.0.1:2379"}) {
+		t.Errorf("endpoints = %v, want the https default from the client certificate pair", got)
 	}
-	if n := strings.Count(warnings.String(), "\n"); n != 1 {
-		t.Errorf("incomplete pair logged %d warnings, want exactly one", n)
+	if c3.tls == nil || len(c3.tls.Certificates) != 1 || c3.tls.RootCAs != nil {
+		t.Errorf("client TLS = %+v, want one client certificate and nil RootCAs", c3.tls)
 	}
-	// A lone certificate is not TLS material: no client certificate, and
-	// the default scheme stays http.
-	if c3.tls != nil {
-		t.Errorf("lone client certificate configured TLS %+v, want none", c3.tls)
-	}
-	if got := c3.Endpoints(); !reflect.DeepEqual(got, []string{"http://127.0.0.1:2379"}) {
-		t.Errorf("endpoints = %v, want the http default despite the lone certificate", got)
+	if warnings.Len() != 0 {
+		t.Errorf("NewWithOptions with complete client pair logged %q, want no warnings", warnings.String())
 	}
 }
 
 // etcd.Client ERROR: every CA path must contribute a PEM certificate, a
-// named client certificate or key must be readable and non-empty, and a
-// mismatched pair is rejected; each error names the offending path.
+// named client certificate or key must be readable and non-empty, an
+// incomplete pair is rejected, and a mismatched pair is rejected; each
+// error names the offending path.
 func TestNewWithOptionsRejectsBadTLSFiles(t *testing.T) {
 	clearEtcdEnv(t)
-	captureWarnings(t)
+	warnings := captureWarnings(t)
 	dir := t.TempDir()
 	ca, _ := writeTestCert(t, filepath.Join(dir, "ca"))
 	cert, key := writeTestCert(t, filepath.Join(dir, "client"))
@@ -158,9 +154,14 @@ func TestNewWithOptionsRejectsBadTLSFiles(t *testing.T) {
 		{"unreadable key", Options{SSLCert: cert, SSLKey: missing}, []string{missing}},
 		{"empty key", Options{SSLCert: cert, SSLKey: empty}, []string{empty}},
 		{"lone empty key", Options{SSLKey: empty}, []string{empty}},
+		{"lone client certificate", Options{SSLCert: cert}, []string{cert, "both client certificate and client key"}},
+		{"lone client key", Options{SSLKey: key}, []string{key, "both client certificate and client key"}},
+		{"lone client certificate with CA", Options{SSLCA: ca, SSLCert: cert}, []string{cert, "both client certificate and client key"}},
+		{"lone client key with CA", Options{SSLCA: ca, SSLKey: key}, []string{key, "both client certificate and client key"}},
 		{"mismatched pair", Options{SSLCert: cert, SSLKey: otherKey}, []string{cert, otherKey}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			warnings.Reset()
 			tc.opts.Members = []string{"127.0.0.1:2379"}
 			c, err := NewWithOptions(tc.opts)
 			if err == nil {
@@ -171,6 +172,12 @@ func TestNewWithOptionsRejectsBadTLSFiles(t *testing.T) {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("error %q does not name %q", err, want)
 				}
+			}
+			if strings.Contains(err.Error(), "TOXIN_") {
+				t.Errorf("error %q mentions a TOXIN_ variable", err)
+			}
+			if warnings.Len() != 0 {
+				t.Errorf("NewWithOptions(%+v) logged warning %q, want none", tc.opts, warnings.String())
 			}
 		})
 	}

@@ -69,8 +69,6 @@ INPUT:
   - WHEN: 'the resolved member list is non-empty'
     MUST: 'load the CA, client certificate and client key files as the TLS credentials when their paths are set, adding the certificates of every comma-separated CA path to one pool'
     USES: root@EnvNaming
-  - WHEN: 'the resolved member list is non-empty and exactly one of the client certificate and client key paths is set and the named file is readable and non-empty'
-    MUST: 'log exactly one warning naming both paths, configure no client certificate, and not count the lone file as TLS material for the default scheme'
 RETURN:
   - WHEN: 'the resolved member list is non-empty'
     MUST: 'yield a client that holds the resolved member list and credentials and serves every read, write, delete and watch'
@@ -94,6 +92,8 @@ ERROR:
     MUST: 'reject with an error naming that path'
   - WHEN: 'a set client certificate or client key path cannot be read or names an empty file'
     MUST: 'reject with an error naming that path'
+  - WHEN: 'exactly one of the client certificate and client key paths is set and the named file is readable and non-empty'
+    MUST: 'reject with an error naming that path and stating that both client certificate and client key must be set'
   - WHEN: 'both client certificate and client key paths are set and the files do not form a valid key pair'
     MUST: 'reject with an error naming both paths'
   - WHEN: 'a rejected member carries a password'

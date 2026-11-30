@@ -52,9 +52,11 @@ type Client struct {
 }
 
 // Options is the pre-resolved configuration NewWithOptions builds a Client
-// from. NewWithOptions never reads the environment; Env.Options resolves
-// Options from TOXIN_ETCD, TOXIN_AUTH, TOXIN_SSL_CA, TOXIN_SSL_CERT and
-// TOXIN_SSL_KEY.
+// from. NewWithOptions does not read toxin's configuration from the
+// environment (TOXIN_* or ETCD_CLIENT_DEBUG); process-level transport and
+// runtime settings such as HTTPS_PROXY, NO_PROXY and GRPC_* still apply.
+// Env.Options resolves Options from TOXIN_ETCD, TOXIN_AUTH, TOXIN_SSL_CA,
+// TOXIN_SSL_CERT and TOXIN_SSL_KEY.
 type Options struct {
 	// Members is the member list: comma-separated strings, one member per
 	// element, or a mix. Each member is host, host:port,
@@ -113,7 +115,7 @@ func (e Env) Options(members ...string) Options {
 		if _, _, ok := parseAuth(e.Auth); ok {
 			opts.Auth = e.Auth
 		} else {
-			warningLogger.Printf("warning: TOXIN_AUTH must be of the form 'username:password'; ignoring the incomplete credentials")
+			warningLogger.Printf("warning: TOXIN_AUTH must be of the form 'username:password' with non-empty username and password; ignoring the incomplete credentials")
 		}
 	}
 	opts.SSLCA, opts.SSLCert, opts.SSLKey = e.SSLCA, e.SSLCert, e.SSLKey
@@ -180,7 +182,7 @@ func NewWithOptions(opts Options) (*Client, error) {
 			username, password, haveCreds = user, pass, true
 		} else {
 			// The raw value is never echoed: it may hold a password.
-			warningLogger.Printf("warning: auth credentials must be of the form 'username:password'; ignoring the incomplete credentials")
+			warningLogger.Printf("warning: auth credentials must be of the form 'username:password' with non-empty username and password; ignoring the incomplete credentials")
 		}
 	}
 	if haveCreds {

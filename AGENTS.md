@@ -21,7 +21,8 @@ references live in the sibling repos `../pyconfig` and `../jetconfig`.
 - `cmd/toxin` — the binary's `main`; version is set at link time.
 - `internal/etcd` — the etcd v3 client layer behind `10-etcd3`. `New`
   reads `TOXIN_ETCD`/`TOXIN_AUTH`/`TOXIN_SSL_*`; `NewWithOptions` takes
-  them pre-resolved and never reads the environment.
+  them pre-resolved without reading `TOXIN_*` or `ETCD_CLIENT_DEBUG`
+  (process-level gRPC/Go settings like `HTTPS_PROXY` still apply).
 - `internal/cli` — the scanner and the six management subcommands behind
   `30-cli`, on venom.
 - `internal/log` — the levelled logger behind `TOXIN_LOGLEVEL`;
