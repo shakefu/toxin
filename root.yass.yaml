@@ -129,11 +129,14 @@ content: |
   backing value on the next clearing reload. An explicit override of a
   config-file key is backing data and is persisted.
   An etcd watch event does not displace a config-file value, and a watched
-  directory delete keeps them and their explicit overrides. Clear is an explicit in-process action that
-  outranks the files: it empties their values too, also when the
-  namespace is already empty or the delete removes nothing (an explicit
-  override then stays), and etcd events apply to those keys again until
-  the next load re-reads the files.
+  directory delete keeps them and their explicit overrides. Clear is an
+  explicit in-process action that outranks the files: it empties active
+  and stale file-derived values too, also when the namespace is already
+  empty or the delete removes nothing (leaving explicit overrides and
+  other non-file cached values in place; when the namespace delete removes
+  entries, or under cacheOnly or without etcd, the entire cache is
+  emptied), and etcd events apply to those keys again until the next load
+  re-reads the files.
   Because they are served through the settings cache, a configuration
   with caching disabled, or a read that bypasses the cache, does not
   consult them; with etcd, such a bypassing read that caches its result
