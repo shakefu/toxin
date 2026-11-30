@@ -11,10 +11,9 @@ import (
 // loadTLS reads the TLS material named by the paths. Every nonblank CA
 // path must contribute at least one PEM certificate, so one valid CA never
 // masks another bad one. A named client certificate or key must be
-// readable and non-empty. When exactly one of the pair is named, loadTLS
-// logs one warning and configures no client certificate; that lone file
-// does not count as TLS material, so it never flips the default scheme to
-// https. configured reports whether any TLS material was loaded.
+// readable and non-empty, and setting only one of client certificate or
+// client key returns an error naming the set path rather than ignoring it.
+// configured reports whether any TLS material was loaded.
 func loadTLS(caPaths, certPath, keyPath string) (cfg *tls.Config, configured bool, err error) {
 	var pool *x509.CertPool
 	for _, path := range strings.Split(caPaths, ",") {
@@ -50,8 +49,10 @@ func loadTLS(caPaths, certPath, keyPath string) (cfg *tls.Config, configured boo
 			return nil, false, fmt.Errorf("loading client certificate %q and key %q: %w", certPath, keyPath, err)
 		}
 		certs = []tls.Certificate{pair}
-	case certPEM != nil || keyPEM != nil:
-		warningLogger.Printf("warning: client certificate %q and key %q must both be set; ignoring the incomplete pair", certPath, keyPath)
+	case certPEM != nil:
+		return nil, false, fmt.Errorf("client certificate %q set without a client key: both client certificate and client key must be set", certPath)
+	case keyPEM != nil:
+		return nil, false, fmt.Errorf("client key %q set without a client certificate: both client certificate and client key must be set", keyPath)
 	}
 
 	if pool == nil && certs == nil {

@@ -175,9 +175,10 @@ type Config struct {
 // New constructs a Config bound to the namespace prefix. Etcd is enabled
 // only by WithHosts or TOXIN_ETCD; with no effective members the Config uses
 // in-process sources and creates no client. TOXIN_ETCD overrides any
-// programmatic list. Other defaults are prefix "config/", caching on, case
-// sensitivity off, inheritance on with inherit key "config.inherit" and
-// depth two, watching off, clearing off, and log level critical.
+// programmatic list when environment reading is on. Other defaults are
+// prefix "config/", caching on, case sensitivity off, inheritance on with
+// inherit key "config.inherit" and depth two, watching off, clearing off,
+// and log level critical.
 // TOXIN_LOGLEVEL overrides the log level option and TOXIN_CACHE supplies
 // the file cache directory; TOXIN_PREFIX, TOXIN_WATCH and
 // TOXIN_INHERIT_DEPTH are consulted only when the corresponding option is
