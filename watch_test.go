@@ -441,3 +441,35 @@ func TestWatchDirectoryDeleteKeepsExplicitSet(t *testing.T) {
 		t.Error("write-through reverted the explicit set to the file value")
 	}
 }
+
+// root@Sources: an etcd watch update on a file-shadowed key keeps serving
+// the config-file value while updating the backing value persisted on later
+// merging loads.
+func TestWatchUpdatesBackingUnderFileShadow(t *testing.T) {
+	raw := newRawClient(t)
+	_, _, _ = raw.Delete(t.Context(), "/watch-cf-backing", true)
+	rawPut(t, raw, "/watch-cf-backing/shared", `"etcd-v1"`)
+	dir, cacheDir := t.TempDir(), t.TempDir()
+	path := writeConfigFile(t, dir, "app.json", `{"shared": "file"}`)
+	t.Setenv("TOXIN_CONFIG", "")
+	c := newTestConfig(t, WithPrefix("watch-cf-backing/"), WithWatch(true), WithFileCache(cacheDir), WithConfigFile(path))
+	t.Cleanup(func() { _ = c.Close() })
+	ensureWatching(t, raw, c, "watch-cf-backing/")
+
+	rawPut(t, raw, "/watch-cf-backing/shared", `"etcd-v2"`)
+	rawPut(t, raw, "/watch-cf-backing/zzsentinel", `"seen"`)
+	waitFor(t, 10*time.Second, "the sentinel event", func() bool {
+		got, _ := c.Get("zzsentinel", nil, CacheOnly(true))
+		return got == "seen"
+	})
+	if got, _ := c.Get("shared", nil, CacheOnly(true)); got != "file" {
+		t.Fatalf("shared = %v, want file value kept in cache", got)
+	}
+	if _, err := c.Load(WithConfig(map[string]any{"z": 1})); err != nil {
+		t.Fatalf("Load(WithConfig): %v", err)
+	}
+	saved := readCacheFile(t, c.fileCache)
+	if saved["shared"] != "etcd-v2" || !jsonEqual(t, saved["z"], 1) {
+		t.Fatalf("cache file = %v, want shared=etcd-v2 and z=1", saved)
+	}
+}

@@ -63,11 +63,24 @@ func (c *Config) load(o callConfig, clear bool) (map[string]any, error) {
 		if files, err = c.readConfigFiles(); err != nil {
 			return nil, err
 		}
+	}
+	diskCached := map[string]any{}
+	diskRead := false
+	if o.fileCacheOnly || (flat == nil && c.fileCache != nil) {
+		if c.fileCache != nil {
+			var err error
+			diskRead, err = c.fileCache.Load(diskCached)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	if !o.hasConfig {
 		// The first parent resolution uses the inherit key the files hold
 		// now, not the value cached at construction; it is withdrawn if a
 		// source read fails before the load installs.
 		if o.allowInherited && c.cacheOn {
-			undo, err := c.stageInheritParent(files, o.fileCacheOnly)
+			undo, err := c.stageInheritParent(files, diskRead, diskCached, o.fileCacheOnly)
 			if err != nil {
 				return nil, err
 			}
@@ -85,13 +98,8 @@ func (c *Config) load(o callConfig, clear bool) (map[string]any, error) {
 	// fileCacheOnly never contacts etcd at all.
 	if o.fileCacheOnly || (flat == nil && c.fileCache != nil) {
 		if c.fileCache != nil {
-			cached := map[string]any{}
-			read, err := c.fileCache.Load(cached)
-			if err != nil {
-				return nil, err
-			}
-			if read {
-				c.install(clear, true, cached, reread, files)
+			if diskRead {
+				c.install(clear, true, diskCached, reread, files)
 				installed = true
 				c.runHooks()
 				return c.cacheSnapshot(), nil
@@ -173,17 +181,18 @@ func (c *Config) load(o callConfig, clear bool) (map[string]any, error) {
 // fillAbsent (the file cache's rule, so fresh values win). With reread the
 // config files overlay the result and become the active overrides.
 //
-// It returns the backing settings, the values a file cache may persist:
-// the cache before the overlay without any value a config file supplied,
-// now or on an earlier read, merged with the loaded source. A loaded value
-// a config file shadows is kept, since it is what the key falls back to
-// once the file drops it, and so is an explicit Set that replaced a file
-// value; a value only a config file supplies is never included.
+// It returns a snapshot of the backing settings, the values a file cache
+// may persist: tracked independently of config-file overlays so shadowed
+// backing values survive merging loads, explicit overrides and loaded
+// sources are included, clearing loads reset them, and values only a
+// config file supplies are never included.
 func (c *Config) install(clear, fillAbsent bool, loaded map[string]any, reread bool, files map[string]any) map[string]any {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if clear {
 		c.cache = map[string]any{}
+		c.backing = map[string]any{}
+		c.staleFileValues = nil
 		if !reread {
 			for k, v := range c.fileOverrides {
 				c.cache[k] = v
@@ -192,22 +201,17 @@ func (c *Config) install(clear, fillAbsent bool, loaded map[string]any, reread b
 		// Clearing wipes explicit writes along with everything else.
 		c.explicitKeys = nil
 	}
-	backing := make(map[string]any, len(c.cache)+len(loaded))
-	for k, v := range c.cache {
-		if !c.fileDerived(k, v) {
-			backing[k] = v
-		}
-	}
 	for k, v := range loaded {
 		if fillAbsent {
-			if _, ok := backing[k]; !ok {
-				backing[k] = v
+			if _, ok := c.backing[k]; !ok {
+				c.backing[k] = v
 			}
 			if _, ok := c.cache[k]; ok {
 				continue
 			}
 		} else {
-			backing[k] = v
+			c.backing[k] = v
+			delete(c.staleFileValues, k)
 			// A supplied config is an explicit write over a file key.
 			if !reread && c.isFileOverride(k) {
 				c.markExplicit(k)
@@ -222,21 +226,38 @@ func (c *Config) install(clear, fillAbsent bool, loaded map[string]any, reread b
 		}
 		c.fileOverrides = files
 	}
-	c.pruneStaleFileValues(oldOverrides, oldExplicit, reread)
+	c.pruneStaleFileValues(oldOverrides, oldExplicit, reread, loaded, fillAbsent)
 	if reread {
 		// The re-read files are the new baseline: earlier explicit
 		// overrides give way to them.
 		c.explicitKeys = nil
 	}
+	backing := make(map[string]any, len(c.backing))
+	for k, v := range c.backing {
+		backing[k] = v
+	}
 	return backing
 }
 
-// readFileCache fills the cache from the cache file, only for keys not
-// already present, reporting whether cached data was read.
+// readFileCache fills the cache and backing map from the cache file, only
+// for keys not already present, reporting whether cached data was read.
 func (c *Config) readFileCache() (bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.fileCache.Load(c.cache)
+	loaded := map[string]any{}
+	read, err := c.fileCache.Load(loaded)
+	if err != nil {
+		return false, err
+	}
+	for k, v := range loaded {
+		if _, ok := c.backing[k]; !ok {
+			c.backing[k] = v
+		}
+		if _, ok := c.cache[k]; !ok {
+			c.cache[k] = v
+		}
+	}
+	return read, nil
 }
 
 // Reload loads the configuration anew; with clear set the cached settings

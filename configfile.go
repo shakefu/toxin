@@ -183,15 +183,21 @@ func resolveParent(abs string) string {
 // any other value disables inheritance (rule 4). When the files no longer
 // hold it but the cached value is still the file-derived one, the inherit
 // key is read from the namespace alone — from the cache file instead with
-// fileCacheOnly, which never contacts etcd — and a miss disables
-// inheritance.
+// a cache file that answers the load (or fileCacheOnly), without contacting
+// etcd — and a miss disables inheritance. The staged disk cache is passed
+// in so parent resolution never performs a second cache-file read.
 // Otherwise resolution is left to the usual lazy rule. An already-resolved
 // parent stays fixed.
 //
 // It returns an undo that withdraws the staged state should the load fail
-// before installing, or nil when nothing was staged; a failed namespace
-// read of the inherit key is returned before anything is staged.
-func (c *Config) stageInheritParent(files map[string]any, fileCacheOnly bool) (func(), error) {
+// before installing, or nil when nothing was staged. Already-resolved or
+// disabled inheritance returns before any source lookup.
+func (c *Config) stageInheritParent(files map[string]any, diskRead bool, diskCached map[string]any, fileCacheOnly bool) (func(), error) {
+	c.resolveMu.Lock()
+	defer c.resolveMu.Unlock()
+	if c.parent != nil || !c.inherit {
+		return nil, nil
+	}
 	key := c.coerceKey(c.inheritKey)
 	v, found := files[key]
 	if !found {
@@ -203,8 +209,10 @@ func (c *Config) stageInheritParent(files map[string]any, fileCacheOnly bool) (f
 			return nil, nil
 		}
 		var err error
-		if fileCacheOnly {
-			v, found, err = c.fileCacheValue(key)
+		if diskRead {
+			v, found = diskCached[key]
+		} else if fileCacheOnly {
+			v, found = nil, false
 		} else {
 			v, found, err = c.etcdGet(key)
 		}
@@ -213,11 +221,6 @@ func (c *Config) stageInheritParent(files map[string]any, fileCacheOnly bool) (f
 		}
 	}
 
-	c.resolveMu.Lock()
-	defer c.resolveMu.Unlock()
-	if c.parent != nil || !c.inherit {
-		return nil, nil
-	}
 	if prefix, ok := v.(string); found && ok {
 		p := c.makeParent(prefix)
 		c.parent = p
@@ -237,20 +240,6 @@ func (c *Config) stageInheritParent(files map[string]any, fileCacheOnly bool) (f
 			c.inherit = true
 		}
 	}, nil
-}
-
-// fileCacheValue reads one key from the cache file alone, reporting
-// whether it is present; with no file cache or no cache file it is absent.
-func (c *Config) fileCacheValue(key string) (any, bool, error) {
-	if c.fileCache == nil {
-		return nil, false, nil
-	}
-	m := map[string]any{}
-	if _, err := c.fileCache.Load(m); err != nil {
-		return nil, false, err
-	}
-	v, ok := m[key]
-	return v, ok, nil
 }
 
 // fileDerived reports whether a cached value still is the one a config
@@ -275,9 +264,14 @@ func (c *Config) fileDerived(key string, value any) bool {
 // load: earlier stale values and, when the files were re-read, the old
 // overrides the new files dropped, each kept only while the cache still
 // holds that same value. The caller holds c.mu.
-func (c *Config) pruneStaleFileValues(oldOverrides map[string]any, oldExplicit map[string]struct{}, reread bool) {
+func (c *Config) pruneStaleFileValues(oldOverrides map[string]any, oldExplicit map[string]struct{}, reread bool, loaded map[string]any, fillAbsent bool) {
 	stale := map[string]any{}
 	keep := func(k string, v any) {
+		if !fillAbsent {
+			if _, supplied := loaded[k]; supplied {
+				return
+			}
+		}
 		if _, supplied := c.fileOverrides[k]; supplied {
 			return
 		}
@@ -301,12 +295,11 @@ func (c *Config) pruneStaleFileValues(oldOverrides map[string]any, oldExplicit m
 	c.staleFileValues = stale
 }
 
-// dropFileOverrides removes the active config-file values from the cache
-// and forgets them as overrides, leaving every other cached key, explicit
-// overrides included, in place:
-// a Clear that finds the namespace already empty still outranks the
-// config files, so etcd events apply to their keys again until the next
-// load re-reads the files.
+// dropFileOverrides removes active and stale config-file values from the
+// cache and forgets them as overrides, leaving every other cached key,
+// explicit overrides included, in place: a Clear that finds the namespace
+// already empty still outranks the config files, so etcd events apply to
+// their keys again until the next load re-reads the files.
 func (c *Config) dropFileOverrides() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -316,8 +309,14 @@ func (c *Config) dropFileOverrides() {
 			delete(c.cache, k)
 		}
 	}
+	for k := range c.staleFileValues {
+		if cur, ok := c.cache[k]; ok && c.fileDerived(k, cur) {
+			delete(c.cache, k)
+		}
+	}
 	c.fileOverrides = nil
 	c.explicitKeys = nil
+	c.staleFileValues = nil
 }
 
 // readConfigFile reads one JSON config file holding a single top-level
@@ -474,14 +473,24 @@ func (c *Config) fileOverridesSnapshot() map[string]any {
 	return out
 }
 
-// storeSet stores a Set value in the cache; with explicit, a key a config
-// file supplies is recorded as an explicit override.
+// storeSet stores a Set value in the cache. With explicit, any stale
+// config-file marker is cleared, the value is recorded in backing, and a
+// key a config file supplies is recorded as an explicit override. A
+// non-explicit write-through updates backing only for keys not supplied by
+// a config file.
 func (c *Config) storeSet(key string, value any, explicit bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.cache[key] = value
-	if explicit && c.isFileOverride(key) {
-		c.markExplicit(key)
+	if explicit {
+		delete(c.staleFileValues, key)
+		if c.isFileOverride(key) {
+			c.markExplicit(key)
+		}
+		c.backing[key] = value
+	} else if !c.isFileOverride(key) {
+		delete(c.staleFileValues, key)
+		c.backing[key] = value
 	}
 }
 

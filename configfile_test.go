@@ -709,10 +709,17 @@ func TestConfigFileLeafAndBranchCollisionFails(t *testing.T) {
 // is exercised directly.
 func TestDropFileOverridesKeepsExplicitAndOtherKeys(t *testing.T) {
 	clearConfigEnv(t)
-	path := writeConfigFile(t, t.TempDir(), "app.json", `{"a": "file", "b": "file"}`)
+	dir := t.TempDir()
+	path := writeConfigFile(t, dir, "app.json", `{"a": "file", "b": "file", "stale": "old"}`)
 	c, err := New(WithConfigFile(path))
 	if err != nil {
 		t.Fatalf("New: %v", err)
+	}
+	// Drop "stale" from the file and do a merging load so it stays cached as a
+	// stale file-derived entry.
+	writeConfigFile(t, dir, "app.json", `{"a": "file", "b": "file"}`)
+	if _, err := c.Load(); err != nil {
+		t.Fatalf("Load: %v", err)
 	}
 	if err := c.Set("b", "file"); err != nil {
 		t.Fatalf("Set(b): %v", err)
@@ -723,6 +730,9 @@ func TestDropFileOverridesKeepsExplicitAndOtherKeys(t *testing.T) {
 	c.dropFileOverrides()
 	if got := getCached(t, c, "a"); got != nil {
 		t.Errorf("a = %v, want the file value dropped", got)
+	}
+	if got := getCached(t, c, "stale"); got != nil {
+		t.Errorf("stale = %v, want the stale file value dropped", got)
 	}
 	if got := getCached(t, c, "b"); got != "file" {
 		t.Errorf("b = %v, want the explicit set kept", got)

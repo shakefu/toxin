@@ -44,7 +44,7 @@ func (c *Config) Get(key string, def any, opts ...CallOption) (any, error) {
 		if c.client == nil {
 			c.storeCachedIfAbsent(k, def)
 		} else {
-			c.storeCached(k, def)
+			c.storeCachedFallback(k, def)
 		}
 	}
 	return def, nil
@@ -119,7 +119,7 @@ func (c *Config) lookup(key string, o callConfig) (any, bool, error) {
 					if c.client == nil {
 						c.storeCachedIfAbsent(key, pv)
 					} else {
-						c.storeCached(key, pv)
+						c.storeCachedFallback(key, pv)
 					}
 				}
 				return pv, true, nil
