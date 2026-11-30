@@ -2,6 +2,16 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## v0.3.1 - 2026-11-30
+#### Bug Fixes
+- (**api**) propagate inherit-key and parent lookup errors without caching default - (973c286) - Jacob Alheid
+- (**api**) keep inheritance enabled when the breaker skips the inherit read - (f032735) - Jacob Alheid, *Claude Haiku 5.5*
+- (**api**) return default on etcd read failure and fast-fail unreachable calls - (297e02f) - Jacob Alheid, *Claude Fable 5.1*
+- (**etcd**) close the breaker when the cluster answers a cancelled call - (a35aae7) - Jacob Alheid, *Claude Haiku 5.5*
+- (**etcd**) mark breaker-skipped calls so inheritance retries - (93d5dc3) - Jacob Alheid, *Claude Haiku 5.5*
+
+- - -
+
 ## v0.3.0 - 2026-11-30
 #### Features
 - add WithEnv opt-out, route etcd client logs, and validate incomplete auth - (99aa7d0) - Jacob Alheid, *Claude Fable 5.1*
