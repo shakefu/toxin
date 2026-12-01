@@ -160,6 +160,8 @@ INPUT:
   - MUST: 'accept JSON config files, given programmatically or by `TOXIN_CONFIG`, as a configuration source that works with or without etcd'
     SEE: 20-api@toxin.New
     USES: Sources
+  - MUST: 'serve as the dynamic source of another configuration system: a cache-only lookup that never blocks on etcd, and notification of the keys whose cached values changed'
+    SEE: 20-api@Config.Lookup
 RETURN:
   - WHEN: 'etcd is configured'
     MUST: 'yield values decoded from JSON storage, falling back to the raw stored string when it is not valid JSON'

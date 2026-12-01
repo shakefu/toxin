@@ -41,6 +41,10 @@ type Event struct {
 	Revision int64
 	// Err carries the failure on EventReconnect.
 	Err error
+	// Last marks the final event delivered for one watch stream response,
+	// so a consumer can apply the events of one response as a batch. A
+	// reconnect signal is always its own batch and carries Last too.
+	Last bool
 }
 
 // WatchOption tunes Watch.
@@ -177,7 +181,7 @@ func (w *Watcher) run(ctx context.Context) {
 		// Signal reconnect and retry with a delay of 600ms doubling per
 		// attempt, capped at five seconds.
 		attempts++
-		if !w.emit(ctx, Event{Kind: EventReconnect, Err: failure}) {
+		if !w.emit(ctx, Event{Kind: EventReconnect, Err: failure, Last: true}) {
 			return
 		}
 		delay := retryDelay(attempts)
@@ -198,26 +202,28 @@ func (w *Watcher) run(ctx context.Context) {
 // deliver translates one watch stream response into events: puts become
 // set events naming the key and carrying the value; deletes become delete
 // events naming the key, coalesced into a single directory delete naming
-// the watched root when several keys were deleted within one revision. It
-// reports whether the watcher should keep running.
+// the watched root when several keys were deleted within one revision. The
+// final event of the response carries Last. It reports whether the watcher
+// should keep running.
 func (w *Watcher) deliver(ctx context.Context, resp clientv3.WatchResponse) bool {
 	type pendingDelete struct {
 		key string
 		rev int64
 	}
-	var pending []pendingDelete
-	flush := func() bool {
+	var (
+		out     []Event
+		pending []pendingDelete
+	)
+	flush := func() {
 		if len(pending) == 0 {
-			return true
+			return
 		}
-		var e Event
 		if len(pending) > 1 {
-			e = Event{Kind: EventDeleteDir, Key: w.root, Revision: pending[0].rev}
+			out = append(out, Event{Kind: EventDeleteDir, Key: w.root, Revision: pending[0].rev})
 		} else {
-			e = Event{Kind: EventDelete, Key: pending[0].key, Revision: pending[0].rev}
+			out = append(out, Event{Kind: EventDelete, Key: pending[0].key, Revision: pending[0].rev})
 		}
 		pending = nil
-		return w.emit(ctx, e)
 	}
 
 	for _, ev := range resp.Events {
@@ -229,27 +235,30 @@ func (w *Watcher) deliver(ctx context.Context, resp clientv3.WatchResponse) bool
 		}
 		switch ev.Type {
 		case mvccpb.PUT:
-			if !flush() {
-				return false
-			}
-			if !w.emit(ctx, Event{
+			flush()
+			out = append(out, Event{
 				Kind:     EventSet,
 				Key:      key,
 				Value:    string(ev.Kv.Value),
 				Revision: ev.Kv.ModRevision,
-			}) {
-				return false
-			}
+			})
 		case mvccpb.DELETE:
 			if len(pending) > 0 && pending[0].rev != ev.Kv.ModRevision {
-				if !flush() {
-					return false
-				}
+				flush()
 			}
 			pending = append(pending, pendingDelete{key: key, rev: ev.Kv.ModRevision})
 		}
 	}
-	return flush()
+	flush()
+	if len(out) > 0 {
+		out[len(out)-1].Last = true
+	}
+	for _, e := range out {
+		if !w.emit(ctx, e) {
+			return false
+		}
+	}
+	return true
 }
 
 // emit sends e on the events channel unless the watcher is stopping.
@@ -275,7 +284,7 @@ func (w *Watcher) monitorConn(ctx context.Context) {
 	for {
 		state := conn.GetState()
 		if state == connectivity.TransientFailure {
-			if !w.emit(ctx, Event{Kind: EventReconnect, Err: errors.New("etcd connection lost; reconnecting")}) {
+			if !w.emit(ctx, Event{Kind: EventReconnect, Err: errors.New("etcd connection lost; reconnecting"), Last: true}) {
 				return
 			}
 		}

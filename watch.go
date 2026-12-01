@@ -30,7 +30,27 @@ func (c *Config) Watch() {
 }
 
 // watchLoop applies watch events to the cache until the watcher stops.
+// The keys the events of one watch response changed are collected and
+// reported to the OnChange callbacks as one batch once the response's last
+// event is applied; the callbacks never run on this goroutine.
 func (c *Config) watchLoop(w *etcd.Watcher) {
+	changed := map[string]struct{}{}
+	flush := func() {
+		if len(changed) == 0 {
+			return
+		}
+		keys := make([]string, 0, len(changed))
+		for k := range changed {
+			keys = append(keys, k)
+		}
+		clear(changed)
+		c.notify(keys)
+	}
+	collect := func(keys []string) {
+		for _, k := range keys {
+			changed[k] = struct{}{}
+		}
+	}
 	for ev := range w.Events() {
 		switch ev.Kind {
 		case etcd.EventSet:
@@ -38,60 +58,79 @@ func (c *Config) watchLoop(w *etcd.Watcher) {
 				if !c.caseSensitive {
 					key = strings.ToLower(key)
 				}
-				c.storeWatched(key, etcd.DecodeValue(ev.Value))
+				collect(c.storeWatched(key, etcd.DecodeValue(ev.Value)))
 			}
 		case etcd.EventDelete:
 			if key, ok := c.stripKey(ev.Key); ok {
 				if !c.caseSensitive {
 					key = strings.ToLower(key)
 				}
-				c.dropWatched(key)
+				collect(c.dropWatched(key))
 			}
 		case etcd.EventDeleteDir:
 			// A directory delete names the watched root, covering the
 			// whole namespace.
 			if c.allowClear {
-				c.emptyCacheKeepingFiles()
+				collect(c.emptyCacheKeepingFiles())
 			}
 		case etcd.EventReconnect:
 			// A signal, not a data event.
 		}
+		if ev.Last {
+			flush()
+		}
 	}
+	flush()
 }
 
 // storeWatched stores a watched value unless a config file supplies the
-// key: config files outrank the etcd namespace.
-func (c *Config) storeWatched(key string, value any) {
+// key: config files outrank the etcd namespace. It returns the keys whose
+// values changed, for the caller to report.
+func (c *Config) storeWatched(key string, value any) []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if _, explicit := c.explicitKeys[key]; !explicit {
-		c.backing[key] = value
-	}
-	if !c.isFileOverride(key) {
-		c.cache[key] = value
-		delete(c.staleFileValues, key)
-	}
+	return c.mutateLocked([]string{key}, func() {
+		if _, explicit := c.explicitKeys[key]; !explicit {
+			c.backing[key] = value
+		}
+		if !c.isFileOverride(key) {
+			c.cache[key] = value
+			delete(c.staleFileValues, key)
+			delete(c.defaultKeys, key)
+		}
+	})
 }
 
-// dropWatched drops a watched key unless a config file supplies it.
-func (c *Config) dropWatched(key string) {
+// dropWatched drops a watched key unless a config file supplies it. It
+// returns the keys whose values changed, for the caller to report.
+func (c *Config) dropWatched(key string) []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if _, explicit := c.explicitKeys[key]; !explicit {
-		delete(c.backing, key)
-	}
-	if !c.isFileOverride(key) {
-		delete(c.cache, key)
-		delete(c.staleFileValues, key)
-	}
+	return c.mutateLocked([]string{key}, func() {
+		if _, explicit := c.explicitKeys[key]; !explicit {
+			delete(c.backing, key)
+		}
+		if !c.isFileOverride(key) {
+			delete(c.cache, key)
+			delete(c.staleFileValues, key)
+			delete(c.defaultKeys, key)
+		}
+	})
 }
 
 // emptyCacheKeepingFiles empties the cache, then restores the active
 // config-file values and the explicit overrides of them, which no etcd
-// delete removes.
-func (c *Config) emptyCacheKeepingFiles() {
+// delete removes. It returns the keys whose values changed, for the caller
+// to report.
+func (c *Config) emptyCacheKeepingFiles() []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.mutateLocked(nil, c.emptyCacheKeepingFilesLocked)
+}
+
+// emptyCacheKeepingFilesLocked performs emptyCacheKeepingFiles. The caller
+// holds c.mu.
+func (c *Config) emptyCacheKeepingFilesLocked() {
 	explicit := make(map[string]any, len(c.explicitKeys))
 	for k := range c.explicitKeys {
 		if v, ok := c.cache[k]; ok {
@@ -110,6 +149,7 @@ func (c *Config) emptyCacheKeepingFiles() {
 		c.backing[k] = v
 	}
 	c.staleFileValues = nil
+	c.defaultKeys = nil
 }
 
 // Close stops the config's watcher without closing the cluster connection

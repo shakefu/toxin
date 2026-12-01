@@ -199,6 +199,18 @@ type Config struct {
 	// supplied config) overrode since the files were last read; loads
 	// without a re-read keep their values. Guarded by mu.
 	explicitKeys map[string]struct{}
+	// defaultKeys holds the cached keys whose value is a default Get
+	// stored for an unset key; Lookup reports them absent. Any other write
+	// of the key removes it. Guarded by mu.
+	defaultKeys map[string]struct{}
+	// missing holds the keys a background fetch found unset, so Lookup
+	// does not read them again; inflight holds the keys being fetched,
+	// true once the key changed during the fetch. Guarded by mu.
+	missing  map[string]struct{}
+	inflight map[string]bool
+	fetchSem chan struct{}
+	// notifier runs the OnChange callbacks; see notify.go.
+	notifier notifier
 
 	// resolveMu serializes inheritance state and lazy resolution of parent.
 	resolveMu sync.Mutex
@@ -533,39 +545,57 @@ func (c *Config) cachedValue(key string) (any, bool) {
 // storeCached stores a backing setting read from etcd in both the cache
 // and backing map.
 func (c *Config) storeCached(key string, value any) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.cache[key] = value
-	c.backing[key] = value
-	delete(c.staleFileValues, key)
+	c.mutate([]string{key}, func() {
+		c.cache[key] = value
+		c.backing[key] = value
+		delete(c.staleFileValues, key)
+		delete(c.defaultKeys, key)
+	})
 }
 
 // storeCachedFallback stores a default or inherited fallback in the cache,
 // recording it in backing only when no backing value exists and no config
 // file supplies the key, so a bypassing read never clobbers a file-shadowed
-// backing entry.
-func (c *Config) storeCachedFallback(key string, value any) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.cache[key] = value
-	delete(c.staleFileValues, key)
-	if _, exists := c.backing[key]; !exists && !c.isFileOverride(key) {
-		c.backing[key] = value
-	}
+// backing entry. isDefault marks a Get default, which Lookup reports
+// absent.
+func (c *Config) storeCachedFallback(key string, value any, isDefault bool) {
+	c.mutate([]string{key}, func() {
+		c.cache[key] = value
+		delete(c.staleFileValues, key)
+		c.markDefault(key, isDefault)
+		if _, exists := c.backing[key]; !exists && !c.isFileOverride(key) {
+			c.backing[key] = value
+		}
+	})
 }
 
 // storeCachedIfAbsent stores a fallback without replacing a local setting
-// written by Set or loaded from another source.
-func (c *Config) storeCachedIfAbsent(key string, value any) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if _, exists := c.cache[key]; !exists {
-		c.cache[key] = value
-		delete(c.staleFileValues, key)
-		if _, hasBacking := c.backing[key]; !hasBacking && !c.isFileOverride(key) {
-			c.backing[key] = value
+// written by Set or loaded from another source. isDefault marks a Get
+// default, which Lookup reports absent.
+func (c *Config) storeCachedIfAbsent(key string, value any, isDefault bool) {
+	c.mutate([]string{key}, func() {
+		if _, exists := c.cache[key]; !exists {
+			c.cache[key] = value
+			delete(c.staleFileValues, key)
+			c.markDefault(key, isDefault)
+			if _, hasBacking := c.backing[key]; !hasBacking && !c.isFileOverride(key) {
+				c.backing[key] = value
+			}
 		}
+	})
+}
+
+// markDefault records whether a key's cached value is a Get default. The
+// caller holds c.mu.
+func (c *Config) markDefault(key string, isDefault bool) {
+	if !isDefault {
+		delete(c.defaultKeys, key)
+		return
 	}
+	if c.defaultKeys == nil {
+		c.defaultKeys = map[string]struct{}{}
+	}
+	c.defaultKeys[key] = struct{}{}
 }
 
 // emptyCache empties the cache and forgets the active config-file
@@ -573,13 +603,14 @@ func (c *Config) storeCachedIfAbsent(key string, value any) {
 // files, so after it etcd watch events apply to every key again until the
 // next load re-reads the files.
 func (c *Config) emptyCache() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.cache = map[string]any{}
-	c.backing = map[string]any{}
-	c.fileOverrides = nil
-	c.staleFileValues = nil
-	c.explicitKeys = nil
+	c.mutate(nil, func() {
+		c.cache = map[string]any{}
+		c.backing = map[string]any{}
+		c.fileOverrides = nil
+		c.staleFileValues = nil
+		c.explicitKeys = nil
+		c.defaultKeys = nil
+	})
 }
 
 // cacheSnapshot copies the cache map.

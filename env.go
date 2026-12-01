@@ -17,6 +17,10 @@ type SettingLookup func(setting string) (value any, found bool)
 // For example, with key "MY_DATABASE_HOST" the variable
 // MY_DATABASE_HOST is checked first, then the setting
 // "my.database.host", then def. A nil get skips the configuration step.
+//
+// Applications built on venom should declare their settings through venom
+// instead, with the Config as venom's dynamic source (see Config.Lookup
+// and Config.OnChange), rather than calling Env per setting.
 func Env(key string, get SettingLookup, def any) any {
 	if v, ok := os.LookupEnv(key); ok {
 		return v

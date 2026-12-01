@@ -344,6 +344,53 @@ SIDE-EFFECT:
     USES: root@Sources
   - MUST: 'stop the watcher when the config is closed'
     SEE: Config.Close
+  - MUST: 'report the keys whose values the events of one watch response changed to the change callbacks as one batch, after the response''s last event is applied'
+    SEE: Config.OnChange
+---
+spec: Config.Lookup
+INPUT:
+  - MUST: 'take a setting key'
+  - MUST: 'lowercase the key unless case sensitivity is enabled'
+RETURN:
+  - WHEN: 'caching is enabled and the cache holds a value for the key'
+    MUST: 'return that value and report it found'
+  - WHEN: 'the cached value is a default the getter stored for an unset key'
+    MUST: 'report the key not found'
+    SEE: Config.Get
+  - WHEN: 'caching is disabled'
+    MUST: 'report every key not found'
+SIDE-EFFECT:
+  - MUST-NOT: 'contact etcd, wait on etcd, or store anything in the cache on the calling goroutine'
+  - WHEN: 'etcd is configured, caching is enabled, the key is not in the cache, no fetch of it is in flight, and no earlier fetch found it unset since the last load, clear, or change to the key'
+    MUST: 'schedule one background read of the key, its own value then the inherited chain, bounded in concurrency per config'
+  - WHEN: 'a background read finds a value and the key did not change in the cache while the read was in flight'
+    MUST: 'store the value in the cache without replacing a value stored meanwhile, and report the key to the change callbacks'
+    SEE: Config.OnChange
+  - WHEN: 'a background read finds the key unset'
+    MUST: 'remember the key as absent so later misses do not read it again until the next load, clear, or change to the key'
+  - WHEN: 'a background read fails'
+    MUST: 'remember nothing, so the next miss reads again'
+  - WHEN: 'the cached value is a default the getter stored'
+    MUST-NOT: 'schedule a background read, because the getter already found the key unset'
+---
+spec: Config.OnChange
+INPUT:
+  - MUST: 'take a callback receiving the list of changed keys'
+RETURN:
+  - MUST: 'return a cancel function that unregisters the callback and does nothing when called again'
+SIDE-EFFECT:
+  - MUST: 'call the callback after every cache change made by a watch event, a load or reload, a set, a clear, a getter that caches a read, or a background read, with the keys whose values were added, changed or removed'
+  - MUST: 'compare each key''s value before and after the change as the lookup reports it, passing only keys whose value actually changed, sorted'
+  - MUST-NOT: 'call the callback for a write of an equal value or for a default the getter stores'
+  - MUST: 'report the changes of one watch response, one load, one set and one clear in one call'
+  - MAY: 'coalesce pending changes into one call while callbacks are behind'
+  - MUST: 'run callbacks on a dispatcher goroutine, one at a time, in registration order for each call, never while the config holds its lock and never on the watcher goroutine'
+  - MUST: 'have applied every change a call reports to the cache before the call runs'
+  - MUST: 'stay safe when callbacks are registered and canceled concurrently with cache changes'
+  - WHEN: 'the cancel function has returned'
+    MUST-NOT: 'start the callback again'
+  - WHEN: 'a callback panics'
+    MUST: 'recover, log the panic at the critical level, keep the callback registered, and keep delivering to the other callbacks without disturbing the watcher or the cache'
 ---
 spec: Config.Close
 SIDE-EFFECT:
@@ -387,6 +434,10 @@ RETURN:
     MUST: 'have package-level Get return its default together with the construction error'
   - MUST: 'expose package-level reload and reload hook registration that operate on the shared instance'
     SEE: toxin.Reload
+  - MUST: 'expose package-level lookup and change registration that operate on the shared instance'
+    SEE: Config.OnChange
+  - WHEN: 'the shared instance cannot be constructed'
+    MUST: 'have package-level lookup report every key not found and change registration return a cancel function that does nothing'
 ---
 spec: toxin.FileCache
 INPUT:

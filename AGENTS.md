@@ -28,6 +28,12 @@ references live in the sibling repos `../pyconfig` and `../jetconfig`.
   a load's own write-through uses the unexported `set`, never `Set`.
   `Config.backing` tracks source values independently of file shadows so
   merging loads preserve the values the file cache can persist.
+- `notify.go` — `Lookup` (cache-only read, background fetch on a miss)
+  and `OnChange` (change callbacks on a dispatcher goroutine). Every
+  cache write goes through `mutate`/`mutateLocked`, which diff the
+  `Lookup`-visible values and keep the fetch bookkeeping; a new cache
+  write path must too. `Config.defaultKeys` marks `Get` defaults, which
+  `Lookup` hides. The watcher batches per response via `etcd.Event.Last`.
 - `cmd/toxin` — the binary's `main`; version is set at link time.
 - `internal/etcd` — the etcd v3 client layer behind `10-etcd3`. `New`
   reads `TOXIN_ETCD`/`TOXIN_AUTH`/`TOXIN_SSL_*`; `NewWithOptions` takes
