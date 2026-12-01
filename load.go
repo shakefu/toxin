@@ -82,6 +82,9 @@ func (c *Config) load(o callConfig, clear bool) (map[string]any, error) {
 		if o.allowInherited && c.cacheOn {
 			undo, err := c.stageInheritParent(files, diskRead, diskCached, o.fileCacheOnly)
 			if err != nil {
+				if c.client != nil && !o.fileCacheOnly && !diskRead {
+					c.etcdLoadFailed(o, clear)
+				}
 				return nil, err
 			}
 			if undo != nil {
@@ -117,10 +120,18 @@ func (c *Config) load(o callConfig, clear bool) (map[string]any, error) {
 		m, err := c.Dump(AllowInherited(o.allowInherited))
 		if err != nil {
 			if !etcd.IsNotFound(err) {
+				if c.client != nil {
+					// Keep trying in the background, so values etcd holds
+					// arrive once it answers.
+					c.etcdLoadFailed(o, clear)
+				}
 				return nil, err
 			}
 			// The namespace holds nothing: an empty cache without error.
 			m = map[string]any{}
+		}
+		if c.client != nil {
+			c.etcdLoadSucceeded()
 		}
 		flat = m
 	} else if !c.caseSensitive {

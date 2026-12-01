@@ -211,6 +211,14 @@ type Config struct {
 	fetchSem chan struct{}
 	// notifier runs the OnChange callbacks; see notify.go.
 	notifier notifier
+	// loadRetry and resyncRetry track the background retries of a failed
+	// etcd load and a failed watch resynchronization; closed is closed by
+	// Close and stops them; bg counts their goroutines. See resync.go.
+	// Guarded by mu.
+	loadRetry   retryTask
+	resyncRetry retryTask
+	closed      chan struct{}
+	bg          sync.WaitGroup
 
 	// resolveMu serializes inheritance state and lazy resolution of parent.
 	resolveMu sync.Mutex

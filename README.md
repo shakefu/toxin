@@ -154,6 +154,11 @@ defer cancel()
   a call reports. A panicking callback is recovered and logged at the
   critical level and stays registered. After `cancel` returns the callback
   is not started again.
+- If a load cannot reach etcd, toxin keeps retrying it in the background
+  (0.5 s doubling to 30 s) until one succeeds, so values etcd already held
+  arrive through `OnChange` once it answers. A watch re-created after a
+  failure (for example after compaction) resynchronizes the cache from a
+  fresh dump and reports the differences. `Close` stops both.
 
 ## CLI usage
 

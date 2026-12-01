@@ -34,6 +34,9 @@ references live in the sibling repos `../pyconfig` and `../jetconfig`.
   `Lookup`-visible values and keep the fetch bookkeeping; a new cache
   write path must too. `Config.defaultKeys` marks `Get` defaults, which
   `Lookup` hides. The watcher batches per response via `etcd.Event.Last`.
+- `resync.go` — background retries (`retryTask`, stopped by `Close`) of a
+  load whose etcd read failed, and the watch resynchronization run on
+  `etcd.EventCreated` after a re-creation.
 - `cmd/toxin` — the binary's `main`; version is set at link time.
 - `internal/etcd` — the etcd v3 client layer behind `10-etcd3`. `New`
   reads `TOXIN_ETCD`/`TOXIN_AUTH`/`TOXIN_SSL_*`; `NewWithOptions` takes

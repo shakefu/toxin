@@ -209,6 +209,8 @@ SIDE-EFFECT:
     MUST: 'coalesce them into a single directory delete event naming the watched root'
   - MUST-NOT: 'deliver events for keys outside the slash boundary of the watched root'
   - MUST: 'mark the final event delivered for each watch stream response, and every reconnect signal, as the last of its batch'
+  - WHEN: 'created events are requested and the watch is created or re-created on the cluster'
+    MUST: 'deliver a created event, the last of its batch'
 ERROR:
   - WHEN: 'the connection to the cluster drops'
     MUST: 'signal reconnect without scheduling a retry'

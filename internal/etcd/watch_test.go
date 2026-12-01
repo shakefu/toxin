@@ -346,3 +346,24 @@ func TestWatchMarksLastEventOfEachResponse(t *testing.T) {
 		t.Errorf("single-event response %#v lacks Last", e)
 	}
 }
+
+// etcd.Watch SIDE-EFFECT: with created events requested, deliver a created
+// event, the last of its batch, when the watch is created; without the
+// option none is delivered.
+func TestWatchCreatedEventsOptIn(t *testing.T) {
+	c := newTestClient(t)
+	ctx := context.Background()
+	w := c.Watch(ctx, "/w-created", WithCreatedEvents())
+	defer w.Stop()
+	if e := nextEvent(t, w, "created event"); e.Kind != EventCreated || !e.Last {
+		t.Fatalf("first event = %#v, want a created event carrying Last", e)
+	}
+
+	plain := c.Watch(ctx, "/w-created")
+	defer plain.Stop()
+	establishWatch(t, c, plain, "/w-created")
+	mustPut(t, c, "/w-created/k", "v")
+	if e := nextEvent(t, plain, "set event"); e.Kind != EventSet {
+		t.Fatalf("event = %#v, want a set event and no created event", e)
+	}
+}

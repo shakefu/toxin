@@ -24,7 +24,7 @@ func (c *Config) Watch() {
 	c.watchOnce.Do(func() {
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		c.watcher = c.client.Watch(context.Background(), c.prefix)
+		c.watcher = c.client.Watch(context.Background(), c.prefix, etcd.WithCreatedEvents())
 		go c.watchLoop(c.watcher)
 	})
 }
@@ -51,6 +51,7 @@ func (c *Config) watchLoop(w *etcd.Watcher) {
 			changed[k] = struct{}{}
 		}
 	}
+	created := false
 	for ev := range w.Events() {
 		switch ev.Kind {
 		case etcd.EventSet:
@@ -75,6 +76,15 @@ func (c *Config) watchLoop(w *etcd.Watcher) {
 			}
 		case etcd.EventReconnect:
 			// A signal, not a data event.
+		case etcd.EventCreated:
+			// A re-created watch starts from the current revision and
+			// misses what changed while it was down; the first creation
+			// misses what a failed initial load never read. Either way
+			// the cache is resynchronized from a fresh dump.
+			if created || c.loadPending() {
+				collect(c.resync())
+			}
+			created = true
 		}
 		if ev.Last {
 			flush()
@@ -89,16 +99,19 @@ func (c *Config) watchLoop(w *etcd.Watcher) {
 func (c *Config) storeWatched(key string, value any) []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.mutateLocked([]string{key}, func() {
-		if _, explicit := c.explicitKeys[key]; !explicit {
-			c.backing[key] = value
-		}
-		if !c.isFileOverride(key) {
-			c.cache[key] = value
-			delete(c.staleFileValues, key)
-			delete(c.defaultKeys, key)
-		}
-	})
+	return c.mutateLocked([]string{key}, func() { c.storeWatchedLocked(key, value) })
+}
+
+// storeWatchedLocked performs storeWatched's write. The caller holds c.mu.
+func (c *Config) storeWatchedLocked(key string, value any) {
+	if _, explicit := c.explicitKeys[key]; !explicit {
+		c.backing[key] = value
+	}
+	if !c.isFileOverride(key) {
+		c.cache[key] = value
+		delete(c.staleFileValues, key)
+		delete(c.defaultKeys, key)
+	}
 }
 
 // dropWatched drops a watched key unless a config file supplies it. It
@@ -152,11 +165,16 @@ func (c *Config) emptyCacheKeepingFilesLocked() {
 	c.defaultKeys = nil
 }
 
-// Close stops the config's watcher without closing the cluster connection
-// the config shares with its relatives. It succeeds when called twice.
+// Close stops the config's watcher and its background retries without
+// closing the cluster connection the config shares with its relatives. A
+// retry attempt already in flight finishes first. It succeeds when called
+// twice.
 func (c *Config) Close() error {
 	c.mu.Lock()
 	w := c.watcher
+	if !c.isClosedLocked() {
+		close(c.doneLocked())
+	}
 	c.mu.Unlock()
 	if w != nil {
 		w.Stop()
