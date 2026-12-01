@@ -2,6 +2,13 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## v0.5.0 - 2026-12-01
+#### Features
+- retry failed etcd loads and resync re-created watches - (32ea220) - Jacob Alheid, *Claude Fable 5.2*
+- add Lookup and OnChange for use as a dynamic config source - (db23693) - Jacob Alheid, *Claude Fable 5.2*
+
+- - -
+
 ## v0.4.0 - 2026-11-30
 #### Features
 - add JSON configuration-file sources - (8753d71) - Jacob Alheid, *Claude Fable 5.1*
