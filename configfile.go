@@ -301,22 +301,24 @@ func (c *Config) pruneStaleFileValues(oldOverrides map[string]any, oldExplicit m
 // already empty still outranks the config files, so etcd events apply to
 // their keys again until the next load re-reads the files.
 func (c *Config) dropFileOverrides() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for k := range c.fileOverrides {
-		// An explicit override is not a config-file value: it stays.
-		if cur, ok := c.cache[k]; ok && c.fileDerived(k, cur) {
-			delete(c.cache, k)
+	c.mutate(nil, func() {
+		for k := range c.fileOverrides {
+			// An explicit override is not a config-file value: it stays.
+			if cur, ok := c.cache[k]; ok && c.fileDerived(k, cur) {
+				delete(c.cache, k)
+				delete(c.defaultKeys, k)
+			}
 		}
-	}
-	for k := range c.staleFileValues {
-		if cur, ok := c.cache[k]; ok && c.fileDerived(k, cur) {
-			delete(c.cache, k)
+		for k := range c.staleFileValues {
+			if cur, ok := c.cache[k]; ok && c.fileDerived(k, cur) {
+				delete(c.cache, k)
+				delete(c.defaultKeys, k)
+			}
 		}
-	}
-	c.fileOverrides = nil
-	c.explicitKeys = nil
-	c.staleFileValues = nil
+		c.fileOverrides = nil
+		c.explicitKeys = nil
+		c.staleFileValues = nil
+	})
 }
 
 // readConfigFile reads one JSON config file holding a single top-level
@@ -447,12 +449,13 @@ func jsonKind(v any) string {
 // records them as the active config-file overrides that watch events do
 // not displace. A nil files map clears the overrides.
 func (c *Config) overlayConfigFiles(files map[string]any) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for k, v := range files {
-		c.cache[k] = v
-	}
-	c.fileOverrides = files
+	c.mutate(nil, func() {
+		for k, v := range files {
+			c.cache[k] = v
+			delete(c.defaultKeys, k)
+		}
+		c.fileOverrides = files
+	})
 }
 
 // fileOverridesSnapshot copies the active config-file overrides, an
@@ -479,19 +482,20 @@ func (c *Config) fileOverridesSnapshot() map[string]any {
 // non-explicit write-through updates backing only for keys not supplied by
 // a config file.
 func (c *Config) storeSet(key string, value any, explicit bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.cache[key] = value
-	if explicit {
-		delete(c.staleFileValues, key)
-		if c.isFileOverride(key) {
-			c.markExplicit(key)
+	c.mutate([]string{key}, func() {
+		c.cache[key] = value
+		delete(c.defaultKeys, key)
+		if explicit {
+			delete(c.staleFileValues, key)
+			if c.isFileOverride(key) {
+				c.markExplicit(key)
+			}
+			c.backing[key] = value
+		} else if !c.isFileOverride(key) {
+			delete(c.staleFileValues, key)
+			c.backing[key] = value
 		}
-		c.backing[key] = value
-	} else if !c.isFileOverride(key) {
-		delete(c.staleFileValues, key)
-		c.backing[key] = value
-	}
+	})
 }
 
 // markExplicit records an explicit override of a config-file key. The

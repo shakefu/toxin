@@ -42,9 +42,9 @@ func (c *Config) Get(key string, def any, opts ...CallOption) (any, error) {
 	// an existing in-process setting.
 	if def != nil && c.cacheOn && o.cacheResult && !o.cacheOnly {
 		if c.client == nil {
-			c.storeCachedIfAbsent(k, def)
+			c.storeCachedIfAbsent(k, def, true)
 		} else {
-			c.storeCachedFallback(k, def)
+			c.storeCachedFallback(k, def, true)
 		}
 	}
 	return def, nil
@@ -117,9 +117,9 @@ func (c *Config) lookup(key string, o callConfig) (any, bool, error) {
 			case pFound:
 				if c.cacheOn && o.cacheResult {
 					if c.client == nil {
-						c.storeCachedIfAbsent(key, pv)
+						c.storeCachedIfAbsent(key, pv, false)
 					} else {
-						c.storeCachedFallback(key, pv)
+						c.storeCachedFallback(key, pv, false)
 					}
 				}
 				return pv, true, nil

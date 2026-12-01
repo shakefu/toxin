@@ -186,13 +186,26 @@ func (c *Config) load(o callConfig, clear bool) (map[string]any, error) {
 // backing values survive merging loads, explicit overrides and loaded
 // sources are included, clearing loads reset them, and values only a
 // config file supplies are never included.
+//
+// The keys whose values the load changed are reported to the OnChange
+// callbacks as one batch.
 func (c *Config) install(clear, fillAbsent bool, loaded map[string]any, reread bool, files map[string]any) map[string]any {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	var backing map[string]any
+	c.notify(c.mutateLocked(nil, func() {
+		backing = c.installLocked(clear, fillAbsent, loaded, reread, files)
+	}))
+	return backing
+}
+
+// installLocked performs install. The caller holds c.mu.
+func (c *Config) installLocked(clear, fillAbsent bool, loaded map[string]any, reread bool, files map[string]any) map[string]any {
 	if clear {
 		c.cache = map[string]any{}
 		c.backing = map[string]any{}
 		c.staleFileValues = nil
+		c.defaultKeys = nil
 		if !reread {
 			for k, v := range c.fileOverrides {
 				c.cache[k] = v
@@ -218,11 +231,13 @@ func (c *Config) install(clear, fillAbsent bool, loaded map[string]any, reread b
 			}
 		}
 		c.cache[k] = v
+		delete(c.defaultKeys, k)
 	}
 	oldOverrides, oldExplicit := c.fileOverrides, c.explicitKeys
 	if reread {
 		for k, v := range files {
 			c.cache[k] = v
+			delete(c.defaultKeys, k)
 		}
 		c.fileOverrides = files
 	}
@@ -249,14 +264,16 @@ func (c *Config) readFileCache() (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	for k, v := range loaded {
-		if _, ok := c.backing[k]; !ok {
-			c.backing[k] = v
+	c.notify(c.mutateLocked(nil, func() {
+		for k, v := range loaded {
+			if _, ok := c.backing[k]; !ok {
+				c.backing[k] = v
+			}
+			if _, ok := c.cache[k]; !ok {
+				c.cache[k] = v
+			}
 		}
-		if _, ok := c.cache[k]; !ok {
-			c.cache[k] = v
-		}
-	}
+	}))
 	return read, nil
 }
 

@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"go.etcd.io/etcd/client/v3"
 )
 
 // etcd.Watch ERROR: when the server cancels the watch (here: the start
@@ -311,5 +313,36 @@ func TestWatchStartRevisionResumesFromGivenRevision(t *testing.T) {
 	expectNoEvent(t, w, 400*time.Millisecond)
 	if revB <= revA {
 		t.Errorf("revisions %d then %d, want increasing", revA, revB)
+	}
+}
+
+// etcd.Watch SIDE-EFFECT: mark the final event of each watch response, so
+// a consumer can apply one response as a batch.
+func TestWatchMarksLastEventOfEachResponse(t *testing.T) {
+	c := newTestClient(t)
+	ctx := context.Background()
+	w := c.Watch(ctx, "/w-last")
+	defer w.Stop()
+	establishWatch(t, c, w, "/w-last")
+
+	// One transaction lands in one revision and one watch response.
+	if _, err := c.raw.Txn(ctx).Then(
+		clientv3.OpPut("/w-last/a", "1"),
+		clientv3.OpPut("/w-last/b", "2"),
+	).Commit(); err != nil {
+		t.Fatalf("txn: %v", err)
+	}
+	first := nextEvent(t, w, "first put of the transaction")
+	second := nextEvent(t, w, "second put of the transaction")
+	if first.Last {
+		t.Errorf("first event %#v carries Last, want only the response's final event to", first)
+	}
+	if !second.Last {
+		t.Errorf("final event %#v lacks Last", second)
+	}
+
+	mustPut(t, c, "/w-last/c", "3")
+	if e := nextEvent(t, w, "single put"); !e.Last {
+		t.Errorf("single-event response %#v lacks Last", e)
 	}
 }

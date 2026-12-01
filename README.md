@@ -111,14 +111,49 @@ err = toxin.Set("app.env", "production")
 env, err = toxin.Get("app.env", "development")
 ```
 
-`toxin.GetStrict`, `toxin.Clear`, `toxin.Reload` and `toxin.ReloadHook`
-operate on the same instance.
+`toxin.GetStrict`, `toxin.Clear`, `toxin.Reload`, `toxin.ReloadHook`,
+`toxin.Lookup` and `toxin.OnChange` operate on the same instance.
 
 With watching enabled and etcd configured — `toxin.WithWatch(true)` at
 construction, or `config.Watch()` later — the watcher keeps the cache
 current: set events decode into the cache, deleted keys drop out, and
 `config.Close()` stops it. Watching needs caching; a watch on a cacheless
 config is skipped with a warning. Without etcd, watching is a silent no-op.
+
+### Change notification
+
+`Lookup` is a cache-only read and `OnChange` reports which cached keys
+changed, so a `Config` can serve as the dynamic layer of another
+configuration system (for example below flags, environment and config
+files, above defaults):
+
+```go
+v, ok := config.Lookup("http.port") // never blocks on etcd
+cancel := config.OnChange(func(keys []string) {
+	for _, k := range keys {
+		v, ok := config.Lookup(k) // safe: callbacks run outside toxin's lock
+		_, _ = v, ok
+	}
+})
+defer cancel()
+```
+
+- `Lookup` never stores anything; a default that `Get` stored for an
+  unset key reads as absent. With etcd, a miss schedules one background
+  read of the key (deduplicated, bounded); a value found lands in the
+  cache and fires `OnChange`, and a key etcd lacks is remembered as absent
+  until the next load, `Clear` or change to it.
+- `OnChange` fires after watch events, `Load`/`Reload`, `Set`, `Clear`,
+  caching reads and background reads, with the sorted keys whose value as
+  `Lookup` sees it was added, changed or removed; equal writes fire
+  nothing. One watch response, one load, one `Set` or one `Clear` is one
+  call.
+- Callbacks run on a dispatcher goroutine, one at a time, in registration
+  order, never on the watcher goroutine. When they fall behind, pending
+  keys coalesce into the next call; the cache already holds every change
+  a call reports. A panicking callback is recovered and logged at the
+  critical level and stays registered. After `cancel` returns the callback
+  is not started again.
 
 ## CLI usage
 
@@ -201,6 +236,12 @@ Per-setting overrides are not runtime configuration and carry no prefix:
 setting named by its lowercased dotted form, so `MY_DATABASE_HOST`
 shadows `my.database.host`; `toxin.EnvKey` maps a setting to its override
 name (`my.database.host` → `MY_DATABASE_HOST`).
+
+Applications built on [venom](https://github.com/shakefu/venom) should
+declare their settings through venom, which resolves flag, environment and
+config-file layers itself and can take a `Config` as its dynamic source
+through `Lookup` and `OnChange`, rather than calling `toxin.Env` per
+setting. `toxin.Env` remains for programs that do not use venom.
 
 ## Development
 
