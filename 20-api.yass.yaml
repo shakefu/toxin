@@ -272,6 +272,11 @@ SIDE-EFFECT:
   - MUST-NOT: 'write to a config file'
   - MUST: 'run the registered reload hooks after the load'
     SEE: toxin.ReloadHook
+  - WHEN: 'the etcd read of the load fails with anything other than not-found'
+    MUST: 'retry the same load in the background until a load reads etcd successfully or the config is closed'
+    SEE: Config.OnChange
+  - MUST: 'wait half a second before the first background load retry and twice as long before each later one, at most thirty seconds'
+  - MUST: 'run at most one background load retry per config at a time'
 ERROR:
   - WHEN: 'a source cannot be read: a config file, the cache file, or etcd'
     MUST: 'return the error before touching the cache, leaving the live settings intact and running no reload hooks'
@@ -346,6 +351,11 @@ SIDE-EFFECT:
     SEE: Config.Close
   - MUST: 'report the keys whose values the events of one watch response changed to the change callbacks as one batch, after the response''s last event is applied'
     SEE: Config.OnChange
+  - WHEN: 'the watch is re-created after a failure, or first created while a failed etcd load awaits a successful one'
+    MUST: 'resynchronize the cache from a fresh dump of the namespace, as though the whole namespace were deleted and every current key put, and report the changed keys to the change callbacks as one batch'
+    SEE: Config.OnChange
+  - WHEN: 'the resynchronizing dump fails'
+    MUST: 'leave the cache unchanged and retry the resynchronization in the background with backoff until it succeeds or the config is closed'
 ---
 spec: Config.Lookup
 INPUT:
@@ -395,6 +405,7 @@ SIDE-EFFECT:
 spec: Config.Close
 SIDE-EFFECT:
   - MUST: 'stop the watcher without closing other cluster connections'
+  - MUST: 'stop the background retries of a failed etcd load or resynchronization, letting an attempt in flight finish, and start no new ones'
   - MUST: 'succeed when called twice'
 ---
 spec: toxin.Reload

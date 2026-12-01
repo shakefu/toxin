@@ -21,10 +21,16 @@ func (r *recorder) fn(keys []string) { r.calls <- keys }
 // next returns the next call, failing the test at the timeout.
 func (r *recorder) next(t *testing.T, what string) []string {
 	t.Helper()
+	return r.nextWithin(t, 10*time.Second, what)
+}
+
+// nextWithin returns the next call, failing the test after d.
+func (r *recorder) nextWithin(t *testing.T, d time.Duration, what string) []string {
+	t.Helper()
 	select {
 	case keys := <-r.calls:
 		return keys
-	case <-time.After(10 * time.Second):
+	case <-time.After(d):
 		t.Fatalf("timed out waiting for an OnChange call: %s", what)
 		return nil
 	}

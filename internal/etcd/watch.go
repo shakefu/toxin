@@ -27,6 +27,11 @@ const (
 	// (or, for a bare stream disconnect, left to the client's own stream
 	// recovery). It carries Err and is a signal, not a data event.
 	EventReconnect
+	// EventCreated reports that the watch was created or re-created on
+	// the cluster. It is delivered only with WithCreatedEvents. A
+	// re-creation follows a failure and starts from the current revision,
+	// so changes made while the watch was down are not delivered.
+	EventCreated
 )
 
 // Event is one event delivered by a Watcher.
@@ -51,6 +56,7 @@ type Event struct {
 type WatchOption func(*watchConfig)
 
 type watchConfig struct {
+	created        bool
 	recursive      bool
 	startRevision  int64
 	hasStartRevisi bool
@@ -60,6 +66,13 @@ type watchConfig struct {
 // recursive by default.
 func WithExactKey() WatchOption {
 	return func(w *watchConfig) { w.recursive = false }
+}
+
+// WithCreatedEvents delivers an EventCreated, carrying Last, each time the
+// watch is created or re-created on the cluster, so a consumer can
+// resynchronize after a re-creation.
+func WithCreatedEvents() WatchOption {
+	return func(w *watchConfig) { w.created = true }
 }
 
 // WithStartRevision resumes the watch from the given revision, delivering
@@ -157,6 +170,9 @@ func (w *Watcher) run(ctx context.Context) {
 			}
 			if resp.Created {
 				attempts = 0
+				if w.cfg.created && !w.emit(ctx, Event{Kind: EventCreated, Revision: resp.Header.Revision, Last: true}) {
+					return
+				}
 				continue
 			}
 			if !w.deliver(ctx, resp) {
