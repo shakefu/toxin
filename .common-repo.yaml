@@ -7,7 +7,7 @@
 # shakefu bot: secrets BOT_CLIENT_ID / BOT_PRIVATE_KEY.
 - repo:
     url: https://github.com/common-repo/semantic-release
-    ref: v0.12.2
+    ref: v0.12.3
     with:
       # toxin owns .github/workflows/ci.yaml — the Go toolchain, the yass
       # spec gates and the testcontainers-backed tests are toxin-specific.
